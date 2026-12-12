@@ -8796,7 +8796,8 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      video fetches) and 28-369 the picture, and VSYNC (the VIA's CA1, the VBL interrupt) falls as the counter
      wraps to line 0, 167 clocks after an HSYNC fall. So the first word played after the VBL edge is word 0, not
      342 as item 71 took from MAME, which numbers the visible lines first. `snd_beam` now counts from word 0;
-     `mac.sndvbl=342` gives the MAME testbed its own numbering. The guess cost margin, not sound: the halves were
+     `mac.sndvbl=342` gives the MAME testbed its own numbering (since item 190 the transport chooses: 0 on the
+     PiStorm, 342 through the MAME bridge). The guess cost margin, not sound: the halves were
      placed 28 lines (1.3 ms) closer to the word being played than intended, about 64 words of margin instead of
      92. The Plus's PALs, which the BBU replaced at the same addresses, are taken to do the same; not checked.
    - **The 2.5 MB screen** (item 172, docs/12): confirmed by the RAM row logic. With ROW2, video and sound go to
@@ -8862,3 +8863,54 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    - **Not tested:** the solo board on a Pi (only QEMU), the Network control panel and a transmit interrupt-driven
      sender (the ROM's byte and LocalTalk's claims are polled: no SCC interrupt was taken in these runs), anything
      receiving (nothing is plugged in). The SE board's SCC is the real chip, unchanged.
+
+190. **An outside audit of Card P's CPLD and the early-Mac paths against the BBU (12 December 2026).** The owner
+   passed on an audit of `main` (0.22) made with the BBU re-implementation of item 188: Card P's CPLD simulated
+   against the gate array, and the kernel's early-Mac transport read through. Two versions came; the later one
+   withdraws a recommendation to change the CBTD3384 switches (below). The patches were the same in both.
+   - **CPLD, the end of a cycle (taken in; `hardware/pds-card/rtl/aurora68_pds.v`).** `S_S7` loaded `txn_delay` with
+     `111`, so `S_S0` dropped PI_TXN_IN_PROGRESS on its first tick while the address and write data stayed driven
+     until the next C8M rise. The latches are transparent while the Pi strobes them, so a Pi starting its next
+     transaction at once put the next address and data on the bus 10-15 ns after /AS rose, inside the 30 ns a
+     68000 holds them, and the gate array's /IOW for the SCC and the 5380 rises with /AS. Now `S_S7` loads `010` and
+     PI_TXN_IN_PROGRESS, the address and the data are let go together two ticks (10 ns) after the strobes.
+   - **CPLD, `C8M_STAGES` (taken in, default unchanged).** At 200 MHz /AS falls 25-50 ns into the gate array's
+     C8M-high state, with 13.9 ns to spare at 30 ns of C8M lag (a 68000 at its limit leaves 3.8). At 100 MHz with
+     30 ns of lag the third synchroniser stage put /AS into S3 on about one cycle in ten; `C8M_STAGES = 2` is there
+     for a slower clock. The kernel programs 200 MHz.
+   - **Checked and left alone:** write strobes in S3 (the gate array times nothing from their leading edge), the VIA
+     in every E phase, pseudo-DMA with immediate, late and stalled DRQ (the stall ends in /BERR with status bit 9),
+     no /RAS runts, the bus check's assumptions, and every SCC caller (all byte-wide at even read addresses).
+   - **Testbench (taken in, not rerun here).** `tb/tb_card_bbu.v` and `run_bbu_tests.sh`: the card against BBU.v,
+     with DRAM, VIA, SCC and 5380 checkers calibrated by a reference 68000; 7451 checks at each corner and three
+     mutants, one of them the old S0. BBU.v is not in the repository and the script skips without it. Neither it
+     nor `run_tests.sh` could be run in the environment that merged them (no Icarus Verilog); the audit's figures
+     are quoted in `rtl/README.md` as theirs.
+   - **Kernel (taken in; `psmac_gpio.c`, `psmac_board_se.c`):**
+     - Card P's status after the start's reset pulse: when bit 12 says Card P, up to 100 ms for the grant (bit
+       11), and the reason if it never comes. The classic PiStorm's CPLD returns `{ipl, 13'd0}` (`ref-pistorm`
+       `pistorm.v`), so nothing changes on the PiStorm.
+     - /BERR (bit 9) read and logged only after a cycle that left the fast path, on Card P only.
+     - The Plus-class boards' SCC space: a long is two word cycles and an odd word two byte cycles, each spaced,
+       as a 68000 makes them (a long was one word cycle). No caller makes such accesses today.
+     - A reset from outside (the programmer's switch tapped for less than the 100 ms that restarts the Pi): the
+       transport sees RESET low while a cycle waits (the CPLD reports it free while the kernel itself pulls it:
+       `PI_RESET <= reset_out ? 1 : M68K_RESET_n`), and before the next cycle the board's hook takes the ROM
+       overlay off again (the SE: one ROM read; the Plus: VIA port A bit 4). Before, screen and sound writes went
+       into the overlaid ROM until the next RESET instruction. The VIA's and SCC's registers, reset with the board,
+       are not rebuilt: the Mac carries on with stale peripheral state, where a real SE would restart.
+     - The sound word at the VBL: the audit reached item 188's answer (word 0) by simulating the gate array and
+       made it the transport's choice, 0 on the PiStorm and 342 through the MAME bridge, which keeps the testbed as
+       it was. Merged with item 188: `mac.sndvbl=N` overrides the transport's choice.
+   - **Not taken in:** the experimental `SOCKET_MODE` (patch 04: the CPLD making E itself for the 68000 socket of
+     the 128K to Plus; 107 LUT4 / 90 FF), untested on any socket board, with the classic PiStorm's E, /BG and /HALT
+     pins still to be checked against Card P's pin map. Kept with the audit for later.
+   - **Hardware** (Card P is on hold): SE_E at 30.3 pF against Apple's 30, C16M and /PMCYC to the free CPLD pins
+     68 and 82 through unpopulated resistors, the Pi's bus to the latches at 87 mm: added to the README's
+     reviewer list. The README said the CBTD3384 brings 5 V down to about 4.3 V at the CPLD; that is its pass
+     gates' voltage, and the output is about 3.3 V (TI sells the part for 5 V to 3.3 V): corrected. The audit's
+     first version had taken the 4.3 V from the README and proposed CB3T switches; its second withdrew that.
+   - **Tested here:** the kernel builds with the project's toolchain (the audit could only syntax-check it), and
+     boots in QEMU (solo board, which does not use the GPIO transport). Not run: the SE in MAME, the RTL testbenches
+     (no Icarus Verilog), anything on hardware. On the owner's SE (classic PiStorm) the visible changes are the
+     sound word (0, as in item 188's test kernel) and the outside-reset hook.
