@@ -8914,3 +8914,29 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      boots in QEMU (solo board, which does not use the GPIO transport). Not run: the SE in MAME, the RTL testbenches
      (no Icarus Verilog), anything on hardware. On the owner's SE (classic PiStorm) the visible changes are the
      sound word (0, as in item 188's test kernel) and the outside-reset hook.
+
+191. **An IWM re-implementation checked against the SE board (12 December 2026).** The owner passed on a
+   re-implementation of the IWM (343-0041-A) for an ATF1508AS CPLD, asynchronous mode only, written from Apple's IWM
+   specification and Bob Bailey's notes. It carries no licence: its facts were used, none of its code. Aurora68 does not
+   emulate the IWM (the compact boards drive the real chip; the solo board answers with no drive), so it served as a
+   check of the board layer's assumptions.
+   - *Its clock on the SE is wrong.* It takes the SE's IWM clock to be C8M (7.8336 MHz) and the ROM's mode to be $1F;
+     the BBU re-implementation (item 188) says the same. That holds for the 128K, 512K, 512Ke and Plus. The SE ROM
+     writes $17 and checks it ($4352A4: `cmp.b #$17`, `move.b #$17,$1E00(a0)`), as the IIci ROM does ($4086D676);
+     $17 is slow mode, 32 clocks a cell, so the SE's 2 us cells need 15.6672 MHz. The owner's SE reads and writes 800K
+     floppies with $17 passed to its chip unchanged, MAME clocks the SE's IWM at 15.6672 MHz, and item 146's testbed
+     512K given $17 at 7.8336 MHz read 81 % $FF and no address mark. Its design handles $17 correctly in slow mode, so
+     in an SE it needs 15.6672 MHz on FCLK.
+   - *The read guard (item 146).* The data register clears 14 of the IWM's clocks after a valid read in fast and slow
+     mode alike: 0.9 us on the SE, not the 1.8 us item 146 took for every board. `mac.iwmgap` now defaults to 1200 ns
+     on the SE and stays 2000 on the others: about a microsecond more of each 16 us byte for the 68k's own work.
+   - *Motor off.* With DMOTOR-ON off (the motor line as it stood before the access, since the access that turns the
+     motor on still decodes with it off) a read of the data register returns all ones. Those reads started the guard
+     and were counted as nibbles in the `[PSMAC:IWM]` figures; now they do neither.
+   - *Agreed with the board layer:* mode writes only with the motor off, the status register's mode read-back (which
+     the Plus-class mode translation relies on), status bit 5 the motor, clearing Q7 resetting the underrun bit, and
+     the latch-mode and write-handshake rules the write path (item 153) assumes.
+   - *Tested:* the kernel builds and the solo board boots in QEMU (it has no drive, so the guard does not run there).
+     The SE's floppy with the new guard is for the owner's SE: read and write an 800K disk and look at the guard's
+     waits and the driver's failed reads in the `[PSMAC:IWM]` lines; `mac.iwmgap=2000` restores the old value. The
+     design's testbenches were not run (no Icarus Verilog).

@@ -796,14 +796,18 @@ static int plus_wait_drq(void)
    The IIci ROM's Sony driver reads the IWM's data register in loops with nothing but a few instructions
    between two reads (RdData, $4086E2C2-$4086E2D0): only the wire separates them. In the asynchronous
    mode the driver puts the chip in, a read that finds a byte (bit 7 set) clears the register 14 of the
-   chip's clocks later, about 1.8 us at 7.8336 MHz (MAME's iwm.cpp, m_async_update), and until then a
+   chip's clocks later, in fast and slow mode alike (MAME's iwm.cpp, m_async_update; docs/08 item 191): about
+   0.9 us on the SE, whose IWM runs at 15.6672 MHz, 1.8 us on the boards that clock it at 7.8336 MHz. Until then a
    second read returns the same nibble: a checksum error or a bad address field, and a retry. On a
    68000 the shortest path between two reads is some five microseconds; on the GPIO a read may cost one.
    So after a read of the data register that returned bit 7 set, the next IWM access, whatever it is, is
-   held until mac.iwmgap= nanoseconds (2000 by default, 0 turns it off) after that read came back. The
+   held until mac.iwmgap= nanoseconds after that read came back (by default 1200 on the SE, 2000 on the Plus,
+   512Ke, 512K and 128K; 0 turns it off). The
    wait is core 0's (the 68k's core, which posts the request): the service core carrying the wire is not
    held at all and goes on with its own errands in the meantime, and the time is measured from the reply,
    so the gap on the wire is at least the gap here. At most 2 us of the 16 us a GCR byte lasts.
+   With the motor off (DMOTOR-ON, the motor line as it stood before the access: the access that turns it on
+   still reads with it off) the data register reads all ones: no byte, no guard, not counted as a read.
    The board layer follows the IWM's eight state lines as the Mac's accesses set them (register n at
    $DFE1FF + n x $200 sets line n / 2 to n & 1: CA0, CA1, CA2, LSTRB, ENABLE, SELECT, Q6, Q7): a read
    with Q6 and Q7 low is a read of the data register, and ENABLE is the drive's motor as the driver asked
@@ -814,7 +818,7 @@ static int plus_wait_drq(void)
    its pauses), overall and after a nibble, which is the spacing the guard is about; the time a read
    takes, posted to answered; and the guard's waits. psmac_bus.c adds the stalls in front of IWM accesses
    (the service core's own work that a request of the Mac's waited for). */
-static uint32_t iwm_gap_ns = 2000;               /* mac.iwmgap=NS */
+static uint32_t iwm_gap_ns = 0xffffffffu;        /* mac.iwmgap=NS; unset: by the IWM's clock (iwm_access) */
 static uint64_t iwm_gap_ticks, iwm_100us;        /* in the counter's ticks (set at the first access) */
 static uint8_t iwm_lines;                        /* bit n: the IWM's line n, as the Mac's accesses left it */
 static uint64_t iwm_hold;                        /* core 0: no IWM access before this */
@@ -1406,7 +1410,11 @@ static void iwm_w_data(uint64_t t)
 }
 static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, int write, uint32_t data, int posted)
 {
-    if (!iwm_100us) { iwm_100us = asc_hz() / 10000; iwm_gap_ticks = (uint64_t)iwm_gap_ns * asc_hz() / 1000000000u; }
+    if (!iwm_100us) {
+        if (iwm_gap_ns == 0xffffffffu) {
+            iwm_gap_ns = psmac_board_plus ? 2000u : 1200u;   /* 14 IWM clocks at 7.8336 MHz or 15.6672 MHz, and some */
+        }
+        iwm_100us = asc_hz() / 10000; iwm_gap_ticks = (uint64_t)iwm_gap_ns * asc_hz() / 1000000000u; }
     if (iwm_win_reset) { iwm_win_reset = 0; iwm_wait_max = iwm_rt_max = 0; iwm_sp_min = iwm_spn_min = iwm_rt_min = 0xffffffffu; iwm_w_gap_max = iwm_w_work_max = iwm_w_wait_max = 0; }
     uint64_t t0 = asc_now();
     if (iwm_hold > t0) {                         /* the guard: the last read found a nibble too recently */
@@ -1417,6 +1425,7 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
     }
     iwm_hold = 0;
     iwm_c.acc++;
+    int iwm_dmotor = (iwm_lines & 0x10) != 0;    /* the motor as the chip decodes this access: before it */
     if (reg & 1) iwm_lines |= (uint8_t)(1u << (reg >> 1)); else iwm_lines &= (uint8_t)~(1u << (reg >> 1));
     if (write && psmac_board_plus && !iwm_mode_keep && (iwm_lines & 0xd0) == 0xc0) {   /* the mode register, on a 7.8336 MHz IWM */
         uint8_t m = (uint8_t)data;
@@ -1449,7 +1458,7 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
     }
     if (iwm_mode_mac != 0xff && (iwm_lines & 0xc0) == 0x40 && (r & 0x1f) == iwm_mode_wire) r = (r & 0xe0) | iwm_mode_mac;   /* the status register: the ROM's mode */
     trace("IWM", 0, addr, se, size, r);
-    if (IWM_DATA(iwm_lines)) {
+    if (IWM_DATA(iwm_lines) && iwm_dmotor) {
         uint32_t rt = (uint32_t)(t1 - t0);
         iwm_c.reads++; iwm_c.rt_t += rt; if (rt < iwm_rt_min) iwm_rt_min = rt; if (rt > iwm_rt_max) iwm_rt_max = rt;
         if (iwm_data_t && t1 - iwm_data_t < iwm_100us) {
