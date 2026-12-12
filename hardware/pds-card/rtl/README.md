@@ -8,6 +8,8 @@
 | `aurora68_pds.sdc` | the 200 MHz clock; every slot input is synchronised, so the inputs are false paths |
 | `tb/tb_card.v` | the testbench: a behavioural Macintosh SE (C16M, C8M, E, the 68000 still in its socket, the gate array's /DTACK, /VPA, /BERR and video hold-off, RAM, a VIA), the card's latches, and the Pi's register sequences from `psmac_gpio.c` |
 | `run_tests.sh` | runs the testbench, then four broken copies of the design that it must catch |
+| `tb/tb_card_bbu.v` | the card against `BBU.v`, a re-implementation of the SE's gate array that is cycle-exact with a gate-level model of its die (not in this repository): RAM with the video and sound fetches, the overlay, /DTACK, /VPA, /BERR, the SCC's and the 5380's strobes come from the gate array itself; DRAM, VIA, SCC and 5380 timing checkers; a reference 68000 that calibrates them |
+| `run_bbu_tests.sh` | `BBU=/path/to/BBU.v ./run_bbu_tests.sh`: the C8M-lag and Pi-clock corners, the reference 68000, three broken copies; skipped without `BBU.v` |
 | `../PROTOCOL.md` | the register map |
 
 ## What it does
@@ -57,6 +59,30 @@ not measurements), metastability (the synchronisers are the usual two and three 
 latches' propagation delays (4 ns in the model for the latches, 0 for the switches), and how a real 68000 behaves
 coming out of reset with /BR asserted (docs/22 open question 1): the Performer's working is evidence that it stays
 off the bus, both behaviours are modelled and handled, and a scope on a real SE has the last word.
+
+## Against the gate array (12 December 2026)
+
+An outside audit wrote `tb/tb_card_bbu.v` and `run_bbu_tests.sh` and ran them; their figures follow. They have not
+been rerun in the environment that merged them (it has no Icarus Verilog). `run_bbu_tests.sh` with Icarus Verilog 14
+(dev): **7451 checks pass at every corner** (C8M at the slot 10 and 30 ns
+behind the gate array's pin, the Pi's clock at 200 and 100 MHz, 5 ns for the CPLD's output and the switch on /AS),
+and the reference 68000 passes the same checkers with /AS 30 ns and 60 ns (its limit) after C8M rises. What it showed:
+
+- **/AS against the gate array's clock.** /AS falls 25-30 ns into the C8M-high state at 10 ns lag and 45-50 ns at
+  30 ns (13.9 ns before the next C16M edge; a 68000 at its 60 ns limit leaves 3.8). With the Pi's clock at 100 MHz
+  and 30 ns lag the third synchroniser stage put /AS into S3 on about one cycle in ten: `C8M_STAGES = 2` takes it out
+  (8.9 ns left). At 200 MHz the default is right.
+- **The end of a cycle.** Until 12 December the address and write data stayed driven until the C8M rising edge in S0,
+  while PI_TXN_IN_PROGRESS had dropped 5 ns after the strobes: a Pi that began its next transaction at once
+  (its latches are transparent while its strobe is high) put the next address and data on the bus 10-15 ns after /AS
+  rose, inside the 30 ns a 68000 holds them. Now both are let go together with PI_TXN_IN_PROGRESS, 10 ns after the
+  strobes; the Pi's next latch writes cannot reach the bus of a cycle that is ending.
+- **Write strobes in S3** (a 68000 asserts them in S4): harmless here, because the data has been driven since S2 and
+  the gate array times CAS, /IOW and the SCC's strobes from its own states. Moving them to S4 changed no margin.
+- Read data was valid 72-93 ns (RAM), 160 (ROM), 52-72 (VIA, a 1 MHz part's 395 ns), 395-415 (SCC) and 112-132 (5380)
+  before the read latch closed; no /RAS shorter than tRAS, no address change inside tRAH or tCAH; VIA select setup
+  250 ns or more; a stalled pseudo-DMA read ends in the gate array's /BERR with status bit 9 set and no /DACK or /IOW;
+  a word read in $9xxxxx resets the SCC (/SCCRD and /IOW together), byte reads never do.
 
 ## Size
 

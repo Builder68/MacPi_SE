@@ -74,7 +74,9 @@
  */
 `timescale 1ns/100ps
 module aurora68_pds #(
-    parameter STOCK_BITS = 6            // stock-mode /RESET pulse: 2^6 ticks of 32.7 us = 2.1 ms
+    parameter STOCK_BITS = 6,           // stock-mode /RESET pulse: 2^6 ticks of 32.7 us = 2.1 ms
+    parameter C8M_STAGES = 3            // 3: C8M's edges seen after two flip-flops, as on the PiStorm; 2: one
+                                        // stage less, for a PI_CLK of 100 MHz or below (tb/tb_card_bbu.v)
   ) (
     // ---- the Pi (GPIO numbers as in emu68/src/pistorm/ps_protocol.h) ----
     output reg      PI_TXN_IN_PROGRESS, // GPIO0
@@ -157,8 +159,13 @@ module aurora68_pds #(
     e_last     <= e_sync[1];
     tach_last  <= tach_sync[1];
   end
-  wire c8m_rising  = !c8m_sync[2] &&  c8m_sync[1];
-  wire c8m_falling =  c8m_sync[2] && !c8m_sync[1];
+  // At 200 MHz /AS falls 25-50 ns after the gate array's C8M edge (C8M at the slot 10-30 ns late, then the
+  // synchroniser); a 68000 may take 60 ns of that 63.8 ns state. At 100 MHz with C8M 30 ns late the third
+  // stage puts /AS into S3 at the gate array: C8M_STAGES = 2 takes it out again (tb/tb_card_bbu.v).
+  wire c8m_now  = (C8M_STAGES == 2) ? c8m_sync[0] : c8m_sync[1];
+  wire c8m_last = (C8M_STAGES == 2) ? c8m_sync[1] : c8m_sync[2];
+  wire c8m_rising  = !c8m_last &&  c8m_now;
+  wire c8m_falling =  c8m_last && !c8m_now;
   wire e_s = e_sync[1];
   wire e_rising  = e_s && !e_last;
   wire e_falling = !e_s && e_last;
@@ -496,16 +503,18 @@ module aurora68_pds #(
         uds_r <= 1'b1;
         lds_r <= 1'b1;
         vma_r <= 1'b1;
-        txn_delay <= 3'b111;
+        txn_delay <= 3'b010;
         state <= S_S0;
       end
-      S_S0: begin                         // the Pi may read now; data and address held to S0's start
-        txn_delay <= {txn_delay[1:0], 1'b0};
-        if (txn_delay[2]) PI_TXN_IN_PROGRESS <= 1'b0;
-        if (c8m_rising) begin             // (PI_TXN_IN_PROGRESS is not touched here: the Pi may already
-          d_wr_oe <= 1'b0;                //  have started its next transaction, which sets it again)
+      S_S0: begin                         // address and data held two ticks (10 ns at 200 MHz) past the strobes,
+        txn_delay <= {txn_delay[1:0], 1'b0};   // then let go together with the Pi's wait: the Pi's next latch
+        if (txn_delay[2]) begin           // writes (transparent while its strobe is high) can then never reach
+          PI_TXN_IN_PROGRESS <= 1'b0;     // the bus of the cycle that is ending (tb/tb_card_bbu.v, fast Pi)
+          d_wr_oe <= 1'b0;
           a_oe <= 1'b0;
-          rw_r <= 1'b1;
+        end
+        if (c8m_rising && txn_delay == 3'd0) begin   // (PI_TXN_IN_PROGRESS is not touched here: the Pi may
+          rw_r <= 1'b1;                   //  already have started its next transaction, which sets it again)
           state <= S_IDLE;
         end
       end

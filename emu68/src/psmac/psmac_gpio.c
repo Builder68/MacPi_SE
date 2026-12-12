@@ -77,6 +77,15 @@ static uint32_t INPUT[3], OUTPUT[3], CLEAR_BITS;
 static int pi4;                 /* a Pi 4 / CM4 strobes twice as long (its GPIO block is faster) */
 static int gpio_ready;
 static uint32_t timeouts;
+/* Card P (docs/22, hardware/pds-card/PROTOCOL.md): REG_STATUS bit 12 says the CPLD is the slot card's, bit 11 that
+   it holds the bus, bit 9 that the last cycle ended with /BERR. A classic PiStorm reads 0 in all three. */
+#define STATUS_CARD_PDS (1u << 12)
+#define STATUS_GRANTED  (1u << 11)
+#define STATUS_BERR     (1u << 9)
+static int card_pds;
+static uint32_t berrs;
+static int txn_slow;            /* the last cycle took longer than the fast path (only those can have ended in /BERR) */
+static uint32_t reset_seen;     /* the board's RESET seen low during a cycle, not pulled by us (PI_RESET reads free then) */
 static inline void inp(void) { gpio[0] = LE32(INPUT[0]); gpio[1] = LE32(INPUT[1]); gpio[2] = LE32(INPUT[2]); }
 static inline void outp(void) { gpio[0] = LE32(OUTPUT[0]); gpio[1] = LE32(OUTPUT[1]); gpio[2] = LE32(OUTPUT[2]); }
 
@@ -99,10 +108,13 @@ static inline void reg_write(uint32_t reg, uint32_t value)
 /* wait for the CPLD to finish the 68000 bus cycle; 0 on success, -1 if it never did */
 static inline int txn_wait(void)
 {
-    uint32_t n = 0;
-    while (gpio[13] & LE32(1 << PIN_TXN_IN_PROGRESS)) {
-        if ((++n & 1023) == 0) { static uint64_t t0; if (n == 1024) t0 = ustime(); else if (ustime() - t0 > PSMAC_GPIO_TIMEOUT_US) { timeouts++; return -1; } }
+    uint32_t n = 0, lev;
+    while ((lev = gpio[13]) & LE32(1 << PIN_TXN_IN_PROGRESS)) {
+        reset_seen |= ~lev & LE32(1 << PIN_RESET);
+        if ((++n & 1023) == 0) { static uint64_t t0; if (n == 1024) t0 = ustime(); else if (ustime() - t0 > PSMAC_GPIO_TIMEOUT_US) { timeouts++; txn_slow = 1; return -1; } }
     }
+    reset_seen |= ~lev & LE32(1 << PIN_RESET);
+    txn_slow = n >= 1024;
     return 0;
 }
 
@@ -302,6 +314,23 @@ void psmac_gpio_init(void)
     status_write(0);
     usleep(100);
     pulse_reset(30000, 10000);
+    /* Card P takes the bus a few microseconds after the reset ends (it waits for /BG and an idle bus); say so, and say
+       clearly if it never does, rather than leaving the first bus cycle to time out (PROTOCOL.md, "What the kernel
+       would do with it", 1) */
+    uint32_t st = status_read();
+    if (st & STATUS_CARD_PDS) {
+        card_pds = 1;
+        uint64_t t0 = ustime();
+        while (!(st & STATUS_GRANTED) && ustime() - t0 < 100000) {
+            st = status_read();
+        }
+        if (st & STATUS_GRANTED) {
+            kprintf("[PSMAC:GPIO] Card P in the processor direct slot: bus granted after %u us\n", (uint32_t)(ustime() - t0));
+        } else {
+            kprintf("[PSMAC:GPIO] Card P in the processor direct slot: bus NOT granted after 100 ms (status %04x: %s)\n", st,
+                    (st & (1u << 10)) ? "stock mode" : (st & (1u << 8)) ? "the board's RESET is held" : !(st & 1u) ? "no SE power" : "no /BG from the 68000");
+        }
+    }
     if (gpclk_src_mhz)
         kprintf("[PSMAC:GPIO] CPLD clock on GPIO 4: PLLC_PER %u MHz / %u = %u MHz%s\n", gpclk_src_mhz, gpclk_div, gpclk_src_mhz / gpclk_div,
                 gpclk_div == (pi4 ? 5u : 6u) ? "" : " (not the usual divider: PLLC is not where the firmware usually puts it)");
@@ -389,30 +418,86 @@ static inline void scc_done(uint32_t address)
     if (!psmac_board_plus || address < 0x800000 || address >= 0xc00000) return;
     __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(scc_last));
 }
+/* A /BERR the card reported (only a cycle that was slow can have one: the SE's gate array waits about 250 ms), and
+   a reset of the board that was not the kernel's (the programmer's switch tapped, shorter than the 100 ms that
+   restarts the Pi, psmac_recovery.c): the board's ROM overlay is back and the board layer's hook takes it off again
+   before the next cycle reaches RAM at 0 (psmac_board_se.c, se_overlay_off) */
+static void (*after_ext_reset)(void);
+void psmac_gpio_on_ext_reset(void (*fn)(void)) { after_ext_reset = fn; }
+uint32_t psmac_gpio_berrs(void) { return berrs; }
+static void cycle_done(uint32_t address)
+{
+    if (card_pds && txn_slow && (status_read() & STATUS_BERR)) {
+        if (berrs++ < 8) {
+            kprintf("[PSMAC:GPIO] bus error at $%06x (the board's /BERR ended the cycle)\n", address);
+        }
+    }
+}
+static void ext_reset_check(void)
+{
+    if (!reset_seen || (LE32(gpio[13]) & (1 << PIN_RESET)) == 0) {
+        return;                                             /* none seen, or still held: wait for its end */
+    }
+    reset_seen = 0;
+    kprintf("[PSMAC:GPIO] the board was reset from outside: its ROM overlay is taken off again\n");
+    if (after_ext_reset) {
+        after_ext_reset();
+    }
+}
 uint32_t psmac_gpio_read(uint32_t address, int size)
 {
     address &= 0xffffff;
+    if (reset_seen) {
+        ext_reset_check();
+    }
     if (psmac_board_plus && address >= 0x800000 && address < 0xc00000) {
+        /* as a 68000 makes them: a long is two word cycles, an odd word two byte cycles, each spaced from the last
+           (until 12 December 2026 a long was one word cycle and an odd word one even word cycle) */
+        if (size == 4) {
+            return (psmac_gpio_read(address, 2) << 16) | psmac_gpio_read(address + 2, 2);
+        }
+        if (size == 2 && (address & 1)) {
+            return (psmac_gpio_read(address, 1) << 8) | psmac_gpio_read(address + 1, 1);
+        }
         scc_gap(address);
-        uint32_t v = size == 1 ? read8(address) : read16(address & ~1u);
+        uint32_t v = size == 1 ? read8(address) : read16(address);
         scc_done(address);
         return v;
     }
+    uint32_t v;
     switch (size) {
-    case 1: return read8(address);
-    case 2: if (address & 1) return (read8(address) << 8) | read8(address + 1);
-            return read16(address);
+    case 1: v = read8(address); break;
+    case 2: if (address & 1) v = (read8(address) << 8) | read8(address + 1);
+            else v = read16(address);
+            break;
     default:
-        if (address & 1) return (read8(address) << 24) | (psmac_gpio_read(address + 1, 2) << 8) | read8(address + 3);
-        return (read16(address) << 16) | read16(address + 2);
+        if (address & 1) v = (read8(address) << 24) | (psmac_gpio_read(address + 1, 2) << 8) | read8(address + 3);
+        else v = (read16(address) << 16) | read16(address + 2);
     }
+    if (txn_slow) {
+        cycle_done(address);
+    }
+    return v;
 }
 void psmac_gpio_write(uint32_t address, int size, uint32_t data)
 {
     address &= 0xffffff;
+    if (reset_seen) {
+        ext_reset_check();
+    }
     if (psmac_board_plus && address >= 0x800000 && address < 0xc00000) {
+        if (size == 4) {
+            psmac_gpio_write(address, 2, data >> 16);
+            psmac_gpio_write(address + 2, 2, data);
+            return;
+        }
+        if (size == 2 && (address & 1)) {
+            psmac_gpio_write(address, 1, data >> 8);
+            psmac_gpio_write(address + 1, 1, data);
+            return;
+        }
         scc_gap(address);
-        if (size == 1) write8(address, data); else write16(address & ~1u, data);
+        if (size == 1) write8(address, data); else write16(address, data);
         scc_done(address);
         return;
     }
@@ -422,6 +507,9 @@ void psmac_gpio_write(uint32_t address, int size, uint32_t data)
     default:
         if (address & 1) { write8(address, data >> 24); psmac_gpio_write(address + 1, 2, data >> 8); write8(address + 3, data); }
         else { write16(address, data >> 16); write16(address + 2, data); }
+    }
+    if (txn_slow) {
+        cycle_done(address);
     }
 }
 

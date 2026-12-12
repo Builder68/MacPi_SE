@@ -74,7 +74,7 @@ After the MicroMac Performer, a shipped 68030 card that took the bus from this s
   samples its 68000 clock: /AS falls just after a C8M rising edge (S2, C8M high) and the read latch closes just
   after the falling edge entering S7, the 68000's own point (the Performer, clocked from C16M, latches mid-S7).
 
-## What the kernel would do with it (not written yet)
+## What the kernel would do with it (1 and 4 written 12 December 2026, `psmac_gpio.c`; 2 and 3 not yet)
 
 The kernel works unchanged with Card P: its first bus cycle simply waits until the card holds the bus (a few
 microseconds after the reset it pulses at start). The slot step of docs/22 section 5 would add:

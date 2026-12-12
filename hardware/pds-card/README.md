@@ -75,14 +75,14 @@ each for a reason:
 | 6 | VCCINT tied to 3.3 V directly | the PiStorm links it through a 0 ohm resistor beside an unfitted 1.8 V regulator option; only MAX II "G" parts would need it |
 | 7 | 0603 resistors and capacitors, 0805 for 10 and 22 uF (the PiStorm uses 0402 and 0603) | the owner's assembly preference |
 | 8 | Added: the SE power sense (2 resistors), the fan header (wired as a Raspberry Pi 5's: no driver, PWM straight from the CPLD), the FFC to the rear connector card with its fuse, the USB-in header, the activity LED | docs/22 sections 4 and 6 |
-| 9 | Not a departure from the PiStorm but from the brief: the slot's control signals reach the CPLD through the CBTD3384 switches, not through 74LVC buffers | the owner's rule. Apple asks for buffering when a card loads a line with more than two 74LS inputs and 30 pF, or more than about 2 inches of trace. Each control line here sees one CMOS input (the CPLD, about 10 pF and 10 uA), the switch (10-12 pF on) and the track on both sides of the switch: a few uA of DC load against two LS loads' 40 uA / 0.8 mA, but a capacitance close to Apple's 30 pF (section "Placement" has the routed figures; on four layers a 0.15 mm track 0.21 mm over its plane is about 0.07 pF/mm). 74LVC buffers near J1 are the remedy if a reviewer or a scope says so. Address and data go through the latches, which are real buffers. The CBTD's level shifting brings 5 V signals down to about 4.3 V at the CPLD (the PiStorm runs that way; the MAX II's absolute maximum input is 4.6 V) |
+| 9 | Not a departure from the PiStorm but from the brief: the slot's control signals reach the CPLD through the CBTD3384 switches, not through 74LVC buffers | the owner's rule. Apple asks for buffering when a card loads a line with more than two 74LS inputs and 30 pF, or more than about 2 inches of trace. Each control line here sees one CMOS input (the CPLD, about 10 pF and 10 uA), the switch (10-12 pF on) and the track on both sides of the switch: a few uA of DC load against two LS loads' 40 uA / 0.8 mA, but a capacitance close to Apple's 30 pF (section "Placement" has the routed figures; on four layers a 0.15 mm track 0.21 mm over its plane is about 0.07 pF/mm). 74LVC buffers near J1 are the remedy if a reviewer or a scope says so. Address and data go through the latches, which are real buffers. The CBTD's level shifting brings 5 V signals down to about 3.3 V at the CPLD: the diode in series with its VCC puts the pass gates near 4.3 V, and a pass FET's output stops a threshold below its gate (TI sells the part for 5 V to 3.3 V; until 12 December 2026 this said 4.3 V at the CPLD, the gate's voltage, which an outside audit caught) |
 | 10 | R12, 22 ohm in series with GPCLK0 (GPIO 4) at the Pi's pin | asked for with the placement rework: source termination for the 200 MHz clock. The PiStorm wires GPIO 4 straight to the CPLD; fit 0 ohm to match it. It is the only schematic change of the rework |
 | 11 | The CPLD, two latches and both switches sit under the Pi, the Pi beside the slot plug | as on the PiStorm, where the Pi sits over the CPLD and latches: short Pi-speed lines and short SE lines (section "Placement") |
 | 13 | Four layers (the PiStorm has two): L1 signals, L2 ground, L3 3.3 V, L4 signals | the owner's choice on 25 November 2026, after two layers left some 50 connections the router could not make: "I don't mind 4 layer if it is simpler to route and produce" (section "The board") |
 | 12 | The card holds /BR for as long as it owns the bus, and stock mode is entered with the SE's Interrupt switch held through a reset; /PMCYC is not connected | the MicroMac Performer, a shipped card that took the bus from this slot, worked that way (docs/22 section 10); it removed a jumper and its pull-up (section "Arbitration and stock mode") |
 0.4 pF/cm for a 0.15 mm trace over the ground pour, so some 7 pF, plus the switch's 10-12 pF and the CPLD pin's 8-10
 pF, about 25-30 pF in all against Apple's 30 pF (C8M, with 20 pF allowed and no switch, sees about 16 pF). That is at
-the limit: the reviewer's to confirm, with 74LVC buffers near J1 as the remedy (section "Placement"). Address and data go through the latches, which are real buffers. The CBTD's level shifting brings 5 V signals down to about 4.3 V at the CPLD (the PiStorm runs that way; the MAX II's absolute maximum input is 4.6 V) |
+the limit: the reviewer's to confirm, with 74LVC buffers near J1 as the remedy (section "Placement"). Address and data go through the latches, which are real buffers. The CBTD's level shifting brings 5 V signals down to about 3.3 V at the CPLD: the diode in series with its VCC puts the pass gates near 4.3 V, and a pass FET's output stops a threshold below its gate (TI sells the part for 5 V to 3.3 V; until 12 December 2026 this said 4.3 V at the CPLD, the gate's voltage, which an outside audit caught) |
 
 ## Placement (25 November 2026)
 
@@ -491,7 +491,7 @@ chosen parts' datasheets, signal integrity, or anything mechanical beyond the nu
    back-feed case (Pi on USB, SE off), and the SE power sense (R4/R5) keeping the CPLD's open-drain outputs and
    the bus quiet with the SE off.
 5. **The CPLD pin assignment**: `rtl/aurora68_pds.qsf` against the board, the EPM240-or-EPM570 question in
-   Quartus, the CBTD3384's 4.3 V into a 3.3 V MAX II, and the CBTD3384 and 74LVC16373 pinouts against the TI
+   Quartus, the CBTD3384's output (about 3.3 V from 5 V, see departure 9) into a 3.3 V MAX II, and the CBTD3384 and 74LVC16373 pinouts against the TI
    datasheets (the symbols were drawn from them, not from KiCad's library, which has neither).
 6. The Pi socket part (open-bottom, 6.0 mm), and the mirrored pin pattern against a real Pi turned over.
 7. **The lengths and the loading** (section "Placement"): with the parts where they are, straight lines give GPCLK0 23 mm, every Pi-to-CPLD net
@@ -504,7 +504,13 @@ lines through the switches about 28 pF at most; the router's copper is longer (t
 9. **Arbitration on a real SE** (section "Arbitration and stock mode"): with a scope, /RESET rising to /BG with /BR
    held, and the 68000 staying off the bus (docs/22 open question 1); stock mode by Interrupt held through Reset, with
    and without a Pi fitted.
-10. **For the owner to measure:** the fan's hole-to-edge distances (2.55 mm assumed) and its lead (60 mm assumed);
+10. **From the outside audit of 12 December 2026** (docs/08 item 190), when the board is next routed: shorten SE_E
+   below Apple's 30 pF (117 mm and 30.3 pF now; some 5 mm less copper, or E on the switch channel nearest J1);
+   C16M (slot A29) and /PMCYC (C11) to the free CPLD pins 68 and 82 through unpopulated 0402 resistors at J1
+   (stub under 3 mm; C16M routed like C8M with 22 ohm), so /AS could later be placed against the gate array's own
+   states (sampled: all four global clock pins are taken); the Pi's bus to the latches, up to 87 mm against the
+   50 mm aim, on a scope. Changes go through `tools/design.py`, `gen_kicad.py`, `check_pinout.py` and `validate.py`.
+11. **For the owner to measure:** the fan's hole-to-edge distances (2.55 mm assumed) and its lead (60 mm assumed);
    a right-angle USB-A plug for the pigtail whose cable leaves towards the card's rear; the jacks' overhang at the
    front edge against what is in front of the card in a real SE.
 
