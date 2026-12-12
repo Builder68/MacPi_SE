@@ -2088,8 +2088,12 @@ unsigned psmac_se_ipl(unsigned raw)
      out between two of its bytes (psmac_serve_waiting, 21 November): before, it waited for all
      185, a third of a millisecond on the GPIO, twenty GCR bytes of a floppy (docs/08 item 93).
    - The play position comes from the SE's vertical blanking, the VIA's CA1 flag, which the service
-     core reads every millisecond while sound plays (a read of the IFR has no side effects). The VBL
-     starts at word 342 (MAME's screen: the first line of vertical blanking); the frame's length is
+     core reads every millisecond while sound plays (a read of the IFR has no side effects). The first
+     word played after the VBL edge is word 0 (docs/08 item 188): the BBU takes the sound word's address
+     and VSYNC from one line counter, VSYNC falls as it wraps to line 0, and the word read at the end
+     of line n is word n, so lines 0-27 (vertical blanking) play words 0-27 and the 342 visible lines
+     words 28-369. MAME numbers the visible lines first and plays word 342 there; mac.sndvbl=342 gives
+     its testbed that. The frame's length is
      measured from consecutive edges, so the position is known for the whole frame. While the Mac
      has CA1 disabled (the chime plays before interrupts are on), the service core clears the flag
      itself to see the next edge; once the Mac takes the interrupt, its own handler does.
@@ -2104,7 +2108,7 @@ unsigned psmac_se_ipl(unsigned raw)
    The Sound Manager's pacing does not depend on any of this (asc_drain, above). */
 #define SND_WORDS 370u                           /* one word a line, 342 visible and 28 of vertical blanking */
 #define SND_HALF  (SND_WORDS / 2)
-#define SND_VBL_WORD 342u                        /* the word played first after the VBL edge */
+static uint32_t snd_vbl_word = 0;                /* the word played first after the VBL edge: 0 on the BBU, 342 in MAME (mac.sndvbl=) */
 #define SE_VIA_IFR (SE_VIA + 13 * 0x200)
 static uint32_t snd_base(void) { return se_ram_size() - 0x300; }
 static struct {
@@ -2211,7 +2215,7 @@ static void snd_vbl_poll(uint64_t now, uint64_t hz)
 static uint32_t snd_beam(uint64_t now)
 {
     uint64_t lines = (now - snd.edge_t) * SND_WORDS / snd.period;
-    return (uint32_t)((SND_VBL_WORD + lines) % SND_WORDS);
+    return (uint32_t)((snd_vbl_word + lines) % SND_WORDS);
 }
 /* Silence left in the buffer (22 November 2026). Between sounds the speaker is switched off (PB7) and the
    buffer was left as it was: the last 370 samples of the last sound, or whatever the board's RAM held at
@@ -2778,8 +2782,9 @@ void psmac_se_start(void)
             psmac_board_orig ? "no SCSI (the 5380 answered here as an empty bus)" : "SCSI $5FF000",
             psmac_board_plus ? "; ADB answered here (the Plus keyboard and mouse as its keyboard and mouse), overlay on VIA PA4, PB3-PB6 and PA7 never driven" : "");
     if (snd_off) kprintf("[PSMAC:SE] sound: mac.sesound=off, the ASC's samples are not played (the SE's speaker stays as the ROM leaves it)\n");
-    else kprintf("[PSMAC:SE] sound: the ASC's samples go to the SE's speaker through its sound buffer at $%06x, 370 a frame, written in halves after the SE's own VBL; "
-                 "volume on VIA PA0-2, PB7 low only while a sound plays (mac.sesound=off to leave the speaker alone)\n", snd_base());
+    else kprintf("[PSMAC:SE] sound: the ASC's samples go to the SE's speaker through its sound buffer at $%06x, 370 a frame, written in halves after the SE's own VBL "
+                 "(word %u first after it); volume on VIA PA0-2, PB7 low only while a sound plays (mac.sesound=off to leave "
+                 "the speaker alone)\n", snd_base(), snd_vbl_word);
     psmac_scsidev_init(0);                        /* the virtual SCSI devices (scsi.cd=, scsi.disk=): the IDs they answer */
     psmac_scsidev_bus(&se_scsi_wire, 0);
     scsi_probe();
@@ -2901,6 +2906,15 @@ void psmac_se_options(const char *args)
         if (kb == 1024 || kb == 2048 || kb == 2560 || kb == 4096) { se_ram_kb = kb; se_ram_opt = 1; }
     }
     if ((tok = find_token(args, "mac.sesound="))) { tok += 12; snd_off = tok[0] == 'o' && tok[1] == 'f'; }
+    if ((tok = find_token(args, "mac.sndvbl="))) {   /* the sound word at the VBL edge: 0 (the BBU), 342 for MAME */
+        uint32_t v = 0;
+        for (tok += 11; *tok >= '0' && *tok <= '9'; tok++) {
+            v = v * 10 + (uint32_t)(*tok - '0');
+        }
+        if (v < SND_WORDS) {
+            snd_vbl_word = v;
+        }
+    }
     /* the floppy (docs/08 item 146): the IWM's read guard in ns (0 off); a speaker half only when no IWM access
        came in the last N us (0: between the Mac's cycles); the 400K drive's speed (on, off, +N/-N); its wait */
     if ((tok = find_token(args, "mac.iwmnowait=")) && tok[14] == 'o' && tok[15] == 'f') {

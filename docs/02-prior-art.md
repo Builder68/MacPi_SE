@@ -370,7 +370,7 @@ The compact Macs' sound was handled in three ways, and not at all by the rest:
 Aurora68 needs none of them, because Apple's SE Sound Driver never runs under it. The IIci ROM's Sound Manager
 writes to an ASC that the kernel emulates, and the kernel fills the SE's buffer itself: half a buffer at a time,
 always the half the hardware is not playing, timed from the SE's own vertical blanking (`snd_service` in
-psmac_board_se.c; the hardware is at word 342 at the VBL edge, `SND_VBL_WORD`). That is GCC's lesson of 1987 taken
+psmac_board_se.c; the hardware plays word 0 first after the VBL edge, `snd_vbl_word`, docs/08 item 188). That is GCC's lesson of 1987 taken
 to its end: what matters is where the writer stands relative to the playback position, so place it by the beam,
 not by the speed of the processor. Between sounds the kernel holds the buffer at the speaker's resting level
 (`snd_quiet`), as Total Systems' driver and both of Apple's routines do.

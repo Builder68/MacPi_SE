@@ -15,28 +15,36 @@
  * from the instruction's words alone, when it is translated: how many words it has, what it reads and writes and in
  * what sizes, and what it does inside.
  *
- *  - The 68000 (the stock SE): four clocks for each word on the bus, its own words and its data's, times 1.15 for
- *    the bus cycles the SE's video and sound take; plus what the instruction does inside (Motorola's MC68000
+ *  - The 68000 (the stock SE): four clocks for each word on the bus, its own words and its data's, times 1.18 for
+ *    the bus cycles the SE's video and sound take (the BBU's rules, below); plus what the instruction does inside (Motorola's MC68000
  *    timing tables: a long register add 8 clocks, a taken branch 10, MULU about 54, DIVU about 120, a shift 6 + 2
  *    a bit).
  *  - The 68030: its time with every access in its caches (Motorola's MC68030 "cache case" times, rounded: a register
  *    add 2, a taken branch 6, an RTS 9, MULU.W 28, DIVU.W 44), then the memory: one fetch in sixteen misses the
  *    instruction cache, three data reads in ten miss the data cache, and every write goes to memory (its data cache
- *    is write-through). On the SE's RAM each 16-bit word costs 651 ns (four SE clocks, times 1.15 for the video, and
- *    half a clock to fall into step with the SE's bus), and a write 5/16 of that, as the card's glue takes it and lets
+ *    is write-through). On the SE's RAM each 16-bit word costs 651 ns (four SE clocks, a share for the video, and
+ *    half a clock to fall into step with the SE's bus; set with the posted writes below), and a write 5/16 of that, as the card's glue takes it and lets
  *    the 68030 go on; on a card's own RAM each access costs the card's clocks for it, a write one clock less (struct
  *    psmac_accel_card's mem, psmac_accel.c).
  *  - A 68882 instruction costs the coprocessor's time at the card's clock (MC68881/68882 user's manual, rounded:
  *    FADD 50, FMUL 70, FDIV 100, FSQRT 110, the transcendental ones 400 to 500), plus its operand's memory.
  *
  * The hit rates and the averages are the calibration's: on the mix of instructions in mix[] below, typical of compiled
- * Mac applications (moves, frame accesses, tests and branches, a few Toolbox traps), the SE comes to 12.4 clocks an
- * instruction (0.63 million a second), a 16 MHz 68030 on the SE's RAM to 3.1 times that (a 68kMLA report puts the
- * Performer's Speedometer CPU rating at 3.3 times an SE's), and the SE/30 to 4.1 times (the usual figure is about
+ * Mac applications (moves, frame accesses, tests and branches, a few Toolbox traps), the SE comes to 12.7 clocks an
+ * instruction (0.62 million a second), a 16 MHz 68030 on the SE's RAM to 3.2 times that (a 68kMLA report puts the
+ * Performer's Speedometer CPU rating at 3.3 times an SE's), and the SE/30 to 4.2 times (the usual figure is about
  * 4). The 68030 cards with their own RAM come to 5 to 7 clocks an instruction, the ones on the SE's RAM to 8 to 11
  * (the faster the card, the more of its clocks an SE bus cycle takes). Code that copies memory now pays for it on
  * the cards that ran from the SE's RAM, and code that stays in registers and caches runs nearly at the card's full
  * clock. tools/memcost_test.c checks the times against Motorola's tables and the ratios against those figures.
+ *
+ * The SE's share for its video and sound comes from the rules of its glue chip, the BBU (344S0603), as a gate-exact
+ * re-implementation of the chip documents them (docs/08 item 188): a machine cycle is four CPU clocks, the first half
+ * always the CPU's; on each of the 342 visible lines one cycle in four of the first 64 gives its second half to the
+ * video, and the last cycle of every line to the sound; a RAM access starts only on a cycle's boundary (two clocks
+ * more when it comes late) and waits out a video or sound half (four more). Run over a frame with the mix's accesses,
+ * that is 1.22 with the code in RAM and 1.10 with it in ROM, which has no waits; 1.18 is between, nearer RAM, where
+ * the applications run.
  *
  * Nothing here knows the address an instruction touches: the screen, which is on the SE's board, costs a card with its
  * own RAM the same as its own memory. A conditional branch is costed halfway between taken and not taken.
@@ -62,7 +70,7 @@ static uint32_t m_word_q8 = 0;              /* the SE's RAM: card clocks for one
 static uint32_t m_acc_q8 = 0;               /* the card's own RAM: card clocks for one access, 1/256 (0: the SE's) */
 
 #ifndef SE_CONT_Q8
-#define SE_CONT_Q8 294u                     /* the SE's bus cycles stretched by its video and sound: 1.15 */
+#define SE_CONT_Q8 302u                     /* the SE's bus cycles stretched by its video and sound: 1.18 */
 #endif
 #ifndef SE_WORD_NS
 #define SE_WORD_NS 651u                     /* one 16-bit access on the SE's bus, as a card waits for it */

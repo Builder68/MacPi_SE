@@ -530,8 +530,10 @@ RAM is contiguous: $000000-$1FFFFF is the 2 MB row and $200000-$27FFFF the 512 K
 at $27A700 is then $7A700 into the 512 KB row, where it is on a 1 MB SE. Apple's Macintosh Plus
 technical information lists $27A700 (main screen) and $27FD00 (main sound) for the 2.5 MB Plus,
 whose logic the BBU replaced. What the Guide does not say is which address the BBU's video counter
-produces; that it reads these cells at 2.5 MB is an inference from the Plus figures, not a
-measurement. MAME's macse with 2560K scans `m_ram_size - $5900`, the same place.
+produces. The BBU's own logic, as a gate-exact re-implementation of it shows (docs/08 item 188),
+settles that: with two rows, video and sound go to the second row (CAS1), whose top less $5900 is
+the screen, and at 2.5 MB the 256 Kbit row starts at $200000, so it reads $27A700, and the sound
+buffer at $27FD00. MAME's macse with 2560K scans `m_ram_size - $5900`, the same place.
 
 Not yet verified on anything that scans: no MAME or hardware boot with 2.5 MB has been made. The MAME SE takes 2560K (`tools/run-fullstack.sh`
 passes `MAME_RAM=` on as `-ramsize`):

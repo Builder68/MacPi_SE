@@ -21,8 +21,8 @@
  * instruction costs on the card in its quarter clocks, its memory included (psmac_memcost.c): the 68000's four clocks
  * a bus word, the 68030's caches, the SE's 16-bit RAM for the cards that ran from it (mem 0 below) and their own RAM's
  * clocks for the others. The block counts those, and the wait here keeps them to the card's clock. On a typical
- * application's mix that makes the SE 0.63 million instructions a second, a 16 MHz card on the SE's RAM 3.1 times
- * that, the SE/30 4.1 times; Speedometer on the owner's SE is the calibration, and mac.accel.scale= (percent)
+ * application's mix that makes the SE 0.62 million instructions a second, a 16 MHz card on the SE's RAM 3.2 times
+ * that, the SE/30 4.2 times; Speedometer on the owner's SE is the calibration, and mac.accel.scale= (percent)
  * corrects the result without a new kernel. Its FPU is the default for mac.fpu=
  * (psmac_option, psmac_bus.c): exact (a 68882) for a card that came with one (Bolle's, the Gemini, the VANDAL, the
  * SE/30), none for the others, most of which had a socket for an optional one (Classic mode's "FPU socket"

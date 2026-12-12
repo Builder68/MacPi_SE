@@ -2232,9 +2232,8 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      but the hardware's figures (the report line's "late", "held" and "a half written in ... us") are
      what will tell. `mac.sesound=off` (a6): the old short chime, no sound line, the Finder at 28.6 s;
      the solo board unchanged (Finder at 24.2 s).
-     Not verified: anything on the real SE (its speaker, the PWM's polarity and level, the volume steps,
-     whether word 342 is where its VBL falls; a wrong guess there costs a quarter frame of margin, not
-     sound), sounds other than the chime and the beep, wavetable mode beyond the chime, and the alternate
+     Not verified: anything on the real SE (its speaker, the PWM's polarity and level, the volume steps;
+     where its VBL falls is answered by the BBU's logic in item 188: word 0, not 342, now the default), sounds other than the chime and the beep, wavetable mode beyond the chime, and the alternate
      buffer (never used: PA3 is held at the main one).
 
 72. **Parameter RAM and clock on the card for the SE's stand-in (20 November).** Item 64's stand-in for a
@@ -4043,8 +4042,12 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      SE's BBU replaced the Plus's PALs, so top - $5900 is kept for 2.5 MB: $7A700 into the 512 KB
      row, the same offset as on a 1 MB SE. Which address the BBU's video counter puts out (top of
      real RAM, or $3FA700 aliased into the small row) is not documented there, so that it scans
-     $27A700 at 2.5 MB is an inference, not a reading of the hardware. MAME's macse with 2560K
-     (`m_ram_size - MAC_MAIN_SCREEN_BUF_OFFSET`) agrees.
+     $27A700 at 2.5 MB was an inference, not a reading of the hardware. MAME's macse with 2560K
+     (`m_ram_size - MAC_MAIN_SCREEN_BUF_OFFSET`) agrees. The BBU's own logic now settles it (item
+     188): with two rows fitted, the video and sound fetches go to the second row (CAS1) and their
+     row and column bits above the counter are all ones, so the screen is $7A700 into that row and
+     the sound buffer $7FD00; at 2.5 MB A21 selects the 256 Kbit row, which starts at $200000:
+     $27A700 and $27FD00, as written.
    - *The change.* Written on a side branch (numbered item 64 there) that parsed the option as a decimal and
      said "not understood" for anything else. By the time it was merged, `main` had already fixed the same
      thing on its own (`se_ram_kb` in KB; `mac.seram=1`, `2`, `2.5` or `4`, anything else ignored with 4 MB kept;
@@ -8777,3 +8780,51 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      under a card, against the stock SE's 1.0 (`mac.accel.scale=` corrects the absolute speed; the ratios between the
      cards come from the memory model). The screen, on the SE's board, costs a card with its own RAM no more than its
      own memory: nothing here knows the address an instruction touches.
+
+188. **The SE's glue chip read from its die (12 December 2026).** The owner sent a re-implementation of the SE's
+   BBU (344S0603, the 84-pin gate array that is the SE's clocks, address decode, RAM controller, video, sound and
+   floppy-speed PWM) for an iCE40 FPGA, written to match a gate-level model extracted from a traced schematic of the
+   die, with the datasheet's errors noted where the die disagrees. Its own checks: a 48-case testbench on the
+   source and on the synthesised netlist, the die model and the code identical on every pin over a frame in four
+   RAM layouts, the floppy PWM against the datasheet's 63-row table, the first pixel 178 clocks after HSYNC as
+   captures of a real SE show. The board it is for has not been built; three of the seven corrections it makes to
+   the traced die are reconstructions; the archive carries no licence, so its facts are used here and none of its
+   code. Its testbenches were not run here (no Verilog simulator); the rules below were modelled in Python
+   instead, and that model gives the documented 512 KB screen, $7A700 for the first visible line to $7FC7C.
+   - **The sound word at the VBL.** The BBU makes the sound word's address and VSYNC from one line counter: the
+     word read at the end of line n is word n of the buffer, the frame's lines 0-27 are vertical blanking (no
+     video fetches) and 28-369 the picture, and VSYNC (the VIA's CA1, the VBL interrupt) falls as the counter
+     wraps to line 0, 167 clocks after an HSYNC fall. So the first word played after the VBL edge is word 0, not
+     342 as item 71 took from MAME, which numbers the visible lines first. `snd_beam` now counts from word 0;
+     `mac.sndvbl=342` gives the MAME testbed its own numbering. The guess cost margin, not sound: the halves were
+     placed 28 lines (1.3 ms) closer to the word being played than intended, about 64 words of margin instead of
+     92. The Plus's PALs, which the BBU replaced at the same addresses, are taken to do the same; not checked.
+   - **The 2.5 MB screen** (item 172, docs/12): confirmed by the RAM row logic. With ROW2, video and sound go to
+     the second row, the screen at its top less $5900: $27A700, the sound buffer at $27FD00.
+   - **The memory cost of the SE's bus** (item 187). A machine cycle is 8 states of the 15.6672 MHz clock, 4 CPU
+     clocks; its first half is always the CPU's. On a visible line one cycle in four of the first 64 gives its
+     second half to the video (two words in page mode), and the last cycle of every line to the sound. A RAM
+     access is started by RAS at S3 only if /AS fell in time (two clocks later otherwise, the next cycle's) and
+     waits out a video or sound half; ROM and the devices have no such waits (DTACK at the first S0 or S4 after
+     /AS). Run over a frame with the mix's accesses (`psmac_memcost.c`'s mix[]), the 68000 takes 13.45 clocks an
+     instruction with its code in RAM and 12.10 with it in ROM, against 11.01 with no video: 1.22 and 1.10. The
+     model's 1.15 was a guess between; `SE_CONT_Q8` is now 1.18 (302/256), nearer the RAM case where applications
+     run. The SE comes to 12.7 clocks an instruction (0.62 million a second), and the cards' ratios to it rise a
+     little: the Performer 3.20 times (the 68kMLA figure is 3.3), Bolle's 3.89, the TransWarp 6.71, the VANDAL
+     11.82, the SE/30 4.21. The 651 ns a card pays for a word of the SE's RAM is left as it was: the BBU's rules
+     give about 730 ns on average (510 ns, plus falling into step and the video's waits), but 651 was set together
+     with the posted writes to land on the Performer's and the SE/30's figures, and moving one alone would undo
+     that.
+   - **Other facts from it, for later:** DTACK only ever falls on S0 or S4, so the card's bus timing (docs/22) can
+     count on that; /AS must not fall between 20 ns into S3 and 20 ns into S4 for a RAM cycle; the SCC's clock is
+     15 cycles in 64 of 15.6672 MHz, 3.672 MHz, not 3.6864; the bus error comes 249.5 to 266 ms after /AS (the
+     kernel's 300 ms abandon is longer); SNDRES (VIA PB7) high silences the sound, as the kernel drives it (the
+     datasheet has it backwards); the floppy PWM's 6-bit LFSR, `next = {x[4:0], x[5]^x[0]}` once a microsecond
+     from the sound word's low six bits, falls one step after reaching 011110, so its high time is the table's
+     count plus one microsecond less one clock.
+   - **Tested:** `tools/memcost_test.sh` (57 + 12), with the new ratios above; `tools/cmdline_test.sh` (29). In
+     QEMU (solo board, `mac.accel=se`, System 7.1 from a card image) the Finder came up with the Aurora68
+     Accelerator panel showing "asked: 0.61 MIPS" (0.63 before) and TimeDBRA $2A9, 681 turns a millisecond (696
+     before). The sound change needs the SE board, so the real SE (or MAME with `mac.sndvbl=0` against `342`,
+     which only moves the margin): the report's "late" halves should not rise, and the startup line names the
+     word. Not tested on hardware.
