@@ -8817,7 +8817,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      that.
    - **Other facts from it, for later:** DTACK only ever falls on S0 or S4, so the card's bus timing (docs/22) can
      count on that; /AS must not fall between 20 ns into S3 and 20 ns into S4 for a RAM cycle; the SCC's clock is
-     15 cycles in 64 of 15.6672 MHz, 3.672 MHz, not 3.6864; the bus error comes 249.5 to 266 ms after /AS (the
+     15 cycles in 64 of 15.6672 MHz, 3.672 MHz, not 3.6864 (the solo board's SCC runs on it, item 189); the bus error comes 249.5 to 266 ms after /AS (the
      kernel's 300 ms abandon is longer); SNDRES (VIA PB7) high silences the sound, as the kernel drives it (the
      datasheet has it backwards); the floppy PWM's 6-bit LFSR, `next = {x[4:0], x[5]^x[0]}` once a microsecond
      from the sound word's low six bits, falls one step after reaching 011110, so its high time is the table's
@@ -8828,3 +8828,37 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      before). The sound change needs the SE board, so the real SE (or MAME with `mac.sndvbl=0` against `342`,
      which only moves the margin): the report's "late" halves should not rise, and the startup line names the
      word. Not tested on hardware.
+
+189. **The solo board's SCC on the SE's 3.672 MHz clock (12 December 2026).** The owner asked for the clock item
+   188 found. The solo board's SCC had no clock: a byte written was gone at once, and the transmitter underran 50 us
+   after the last one, whatever rate the Mac had set (item 43). Now each byte takes as long as it would on an SE.
+   - **The rate** (`emu68/src/psmac/psmac_scc_clock.h`). The BBU drives the Z8530's PCLK and both RTxC pins at
+     15.6672 MHz x 15 / 64 = 3.672 MHz; the TRxC pins come from the ports. A channel's transmit clock is what WR11
+     picks: RTxC, TRxC, the baud-rate generator (its source / 2 x (time constant + 2), WR12-13, running while WR14
+     bit 0 is set) or the DPLL (/16 in FM, /32 in NRZI, fed by the generator or RTxC as WR14's last command said),
+     divided asynchronously by WR4's clock mode; a character is its data bits, plus asynchronously the start,
+     parity and stop bits. The Serial Driver's baud9600 (time constant 10) is 9,562.5 bit/s on an SE and its 57600
+     is 57,375; `tools/scc_clock_test.sh` (20 checks, `make -C mac check`) checks those, the character times, the
+     DPLL and the sources with no clock.
+   - **The transmitter** (`psmac_board_solo.c`), as the chip's: a byte written while it is idle goes straight
+     into the shift register, so the buffer is empty again at once (Tx IP with WR1 bit 1); one written while a
+     byte is shifting waits until that byte is out; with nothing behind the last byte the transmitter underruns
+     (the EOM latch, external/status IP with WR15 bit 6). RR0's Tx-buffer-empty bit and RR1's "all sent" follow.
+     When the transmit clock comes from nowhere (TRxC, where a MIDI interface's or a modem's clock would come in,
+     or a stopped generator) the chip would never send; rather than hold the Mac, those bytes go at once with the
+     old 50 us underrun. The log names each channel's rate when it changes (the first 16 changes), and the
+     report counts the bytes sent at the clock's rate.
+   - **What the Mac programs.** In QEMU (System 7.1 from a card image), the ROM sets channel A to the generator
+     from RTxC with time constant 10, x16, two stop bits: "sends at 9562.50 bit/s ... 1150 us a byte", for one
+     byte. With `mac.appletalk=1`, LocalTalk sets channel B to SDLC with the generator at time constant 6:
+     "229500.00 bit/s ... 35 us a byte", the SE's LocalTalk rate (a Mac II's 3.6864 MHz gives 230,400), and sent
+     2,079 bytes during the start.
+   - **A start with AppleTalk on is faster.** Same image, `mac.appletalk=1`, twice each: the Finder at 71.1 and
+     67.7 s with the kernel before (17dd9e7), at 33.7 and 32.8 s with the clock (27.5 s with AppleTalk off). The
+     time went between .PiInput opening and the first INIT, where LocalTalk starts: 43 s before, 5.4 s now, for
+     the same number of SCC writes (25,899 and 25,914). Not traced; the likely cause is the old 50 us underrun
+     coming in the middle of a frame on QEMU's slow 68k, so that the driver saw its claims cut short and waited
+     on its timers. On the Pi the 68k is far faster, and the old model may have cost little there.
+   - **Not tested:** the solo board on a Pi (only QEMU), the Network control panel and a transmit interrupt-driven
+     sender (the ROM's byte and LocalTalk's claims are polled: no SCC interrupt was taken in these runs), anything
+     receiving (nothing is plugged in). The SE board's SCC is the real chip, unchanged.

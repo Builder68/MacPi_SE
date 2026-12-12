@@ -13,7 +13,7 @@
  *           256 bytes of PRAM seeded from what the testbed's IIci left behind, the seconds counter
  *   ADB     the transceiver state machine on port B bits 3-5 and the shift register (MAME's
  *           macadb.cpp): no devices yet, so every Talk times out the way an empty bus does
- *   SCC     a Z8530 register file that remembers what it is told; no ports, no interrupts
+ *   SCC     a Z8530 register file and a transmitter at the SE's 3.672 MHz clock; no ports
  *   IWM     a floppy controller with no drive: every sense line reads "nothing here"
  *   SCSI    an NCR 5380 as the initiator sees it, with the pseudo-DMA windows, and a direct-access
  *           target behind it for each disk image: INQUIRY, READ/WRITE 6 and 10, READ CAPACITY,
@@ -34,6 +34,7 @@
 #include "psmb.h"
 #include "psmac_pram_default.h"
 #include "psmac_scsidev.h"
+#include "psmac_scc_clock.h"
 
 int psmac_board_solo;                       /* mac.board=solo */
 extern int psmac_board_se;
@@ -344,7 +345,19 @@ static void via_write(uint32_t reg, uint8_t d)
      by the highest one (WR9 VIS, status low);
    - the line goes to level 4 while WR9 MIE is set and something is pending.
    In SDLC mode RR0 also says "hunt": no frame is coming, which is what an empty network looks
-   like. With nobody answering its claims, LocalTalk takes its node number and carries on. */
+   like. With nobody answering its claims, LocalTalk takes its node number and carries on.
+
+   The clock (12 December 2026, docs/08 item 189). The SE's BBU clocks the SCC at 3.672 MHz (PCLK and
+   both RTxC pins), and a byte now takes as long to go out as it would on the SE at the rate the Mac
+   programmed (psmac_scc_clock.h: the transmit clock source, the baud-rate generator, the DPLL, the
+   clock mode, the character's bits). As in the chip, a byte written while the transmitter is idle
+   goes straight to the shift register, so the buffer is empty again at once (Tx IP); one written
+   while a byte is shifting waits in the buffer until that byte is out, and only then is the buffer
+   empty; the transmitter underruns when its last byte is out with nothing behind it. RR0 bit 2 and
+   RR1 bit 0 ("all sent") follow. When the transmit clock comes from nowhere (the TRxC pin, where a
+   port's clock would come in and nothing is plugged in, or a stopped generator), the chip would never
+   send; rather than hold the Mac for ever, the bytes go at once and the 50 us underrun of before
+   stands. The rate each channel sends at goes into the log when it changes. */
 static struct {
     uint8_t wr[2][16], ptr[2];
     uint8_t ip;                     /* RR3 layout: 0 B ext, 1 B Tx, 2 B Rx, 3 A ext, 4 A Tx, 5 A Rx */
@@ -352,22 +365,57 @@ static struct {
     uint8_t txbusy[2];              /* a byte written since the last underrun */
     uint64_t txt[2];
     uint32_t writes, irqs;
+    /* the clocked transmitter */
+    uint8_t shifting[2];            /* a byte in the shift register */
+    uint8_t buf_full[2];            /* a byte waiting behind it */
+    uint8_t dpll_brg[2], dpll_fm[2];/* the DPLL's source and mode, from WR14's commands */
+    uint64_t shift_end[2];          /* when the shifting byte is out, in counter ticks */
+    uint64_t logged_ns[2];          /* the character time last logged (0: none yet) */
+    uint32_t bytes[2];              /* bytes sent at the programmed rate */
+    uint32_t rate_logs;             /* rate lines logged */
 } scc;
 static inline uint64_t scc_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
 static inline uint64_t scc_hz(void)  { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static int scc_sdlc(int ch) { return (scc.wr[ch][4] & 0x0c) == 0 && (scc.wr[ch][4] & 0x30) == 0x20; }
 /* ch 0 = B, 1 = A: the bit of a source in RR3 */
 static inline uint8_t scc_bit(int ch, int src) { return (uint8_t)(1u << (src + (ch ? 3 : 0))); }
+/* one character at the programmed rate, in counter ticks; 0: no clock */
+static uint64_t scc_char_ticks(int ch)
+{
+    uint64_t ns = psmac_scc_char_ns(scc.wr[ch], scc.dpll_brg[ch], scc.dpll_fm[ch]);
+
+    return ns ? ns * scc_hz() / 1000000000u + 1u : 0;
+}
+static void scc_underrun(int ch)
+{
+    if (!scc.eom[ch]) {
+        scc.eom[ch] = 1;
+        if ((scc.wr[ch][15] & 0x40) && (scc.wr[ch][1] & 0x01)) {
+            scc.ip |= scc_bit(ch, 0);
+        }
+    }
+}
 static void scc_tick(void)
 {
+    uint64_t now = scc_now();
+
     for (int ch = 0; ch < 2; ch++) {
+        while (scc.shifting[ch] && now >= scc.shift_end[ch]) {
+            if (scc.buf_full[ch]) {                 /* the waiting byte moves into the shift register */
+                uint64_t t = scc_char_ticks(ch);
+                scc.buf_full[ch] = 0;
+                scc.shift_end[ch] += t ? t : 1;
+                if (scc.wr[ch][1] & 0x02) {
+                    scc.ip |= scc_bit(ch, 1);
+                }
+            } else {                                /* its last byte is out: the transmitter underruns */
+                scc.shifting[ch] = 0;
+                scc_underrun(ch);
+            }
+        }
         if (scc.txbusy[ch] && scc_now() - scc.txt[ch] > scc_hz() / 20000) {
             scc.txbusy[ch] = 0;
-            if (!scc.eom[ch]) {
-                scc.eom[ch] = 1;
-                if ((scc.wr[ch][15] & 0x40) && (scc.wr[ch][1] & 0x01))
-                    scc.ip |= scc_bit(ch, 0);
-            }
+            scc_underrun(ch);
         }
     }
 }
@@ -378,8 +426,9 @@ static int scc_irq(void)
 }
 static uint8_t scc_rr0(int ch)
 {
-    uint8_t r = 0x2c;                           /* Tx empty, DCD, CTS: an idle port */
-    if (scc.eom[ch] || !scc.txbusy[ch]) r |= 0x40;
+    uint8_t r = 0x28;                           /* DCD, CTS: an idle port */
+    if (!scc.buf_full[ch]) r |= 0x04;           /* Tx buffer empty */
+    if (scc.eom[ch] || (!scc.txbusy[ch] && !scc.shifting[ch])) r |= 0x40;
     if (scc_sdlc(ch)) r |= 0x10;                /* hunt: no frame arriving */
     return r;
 }
@@ -404,7 +453,7 @@ static uint32_t scc_read(uint32_t off)
     scc_tick();
     switch (p) {
     case 0:  return scc_rr0(ch);
-    case 1:  return 0x07;                       /* all sent, residue codes */
+    case 1:  return (scc.shifting[ch] || scc.buf_full[ch]) ? 0x06 : 0x07;   /* all sent, residue codes */
     case 2:  return ch ? scc.wr[1][2] : scc_rr2b();
     case 3:  return ch ? scc.ip : 0;
     case 10: return 0;
@@ -416,12 +465,42 @@ static void scc_write(uint32_t off, uint8_t d)
 {
     int ch = (off & 2) ? 1 : 0;
     scc.writes++;
-    if (off & 4) {                              /* data: sent nowhere, at once (and into the log for Linux's console, psmac_linux.c) */
+    if (off & 4) {                              /* data: sent nowhere (and into the log for Linux's console, psmac_linux.c) */
         psmac_linux_scc(ch, d);
-        scc.txbusy[ch] = 1;
-        scc.txt[ch] = scc_now();
-        if (scc.wr[ch][1] & 0x02)
-            scc.ip |= scc_bit(ch, 1);
+        uint64_t ns = psmac_scc_char_ns(scc.wr[ch], scc.dpll_brg[ch], scc.dpll_fm[ch]);
+        if (ns != scc.logged_ns[ch] && scc.rate_logs < 16) {    /* the first 16 changes: a driver may switch often */
+            uint32_t r = psmac_scc_rate_x100(scc.wr[ch], scc.dpll_brg[ch], scc.dpll_fm[ch]);
+            scc.logged_ns[ch] = ns;
+            scc.rate_logs++;
+            if (ns) {
+                kprintf("[PSMAC:SOLO] SCC channel %c sends at %u.%02u bit/s from the 3.672 MHz clock, %u us a byte "
+                        "(WR4 %02x WR11 %02x WR12 %02x WR13 %02x WR14 %02x)\n", ch ? 'A' : 'B', r / 100, r % 100,
+                        (unsigned)((ns + 500u) / 1000u), scc.wr[ch][4], scc.wr[ch][11], scc.wr[ch][12], scc.wr[ch][13],
+                        scc.wr[ch][14]);
+            } else {
+                kprintf("[PSMAC:SOLO] SCC channel %c: its transmit clock comes from nowhere (WR11 %02x WR14 %02x; "
+                        "nothing plugged in): its bytes go at once\n", ch ? 'A' : 'B', scc.wr[ch][11], scc.wr[ch][14]);
+            }
+        }
+        uint64_t t = ns ? scc_char_ticks(ch) : 0;
+        if (!t) {                               /* no clock: at once, the underrun 50 us after the last byte */
+            scc.txbusy[ch] = 1;
+            scc.txt[ch] = scc_now();
+            if (scc.wr[ch][1] & 0x02)
+                scc.ip |= scc_bit(ch, 1);
+            return;
+        }
+        scc_tick();
+        scc.bytes[ch]++;
+        if (!scc.shifting[ch]) {                /* straight into the shift register: the buffer is empty again */
+            scc.shifting[ch] = 1;
+            scc.shift_end[ch] = scc_now() + t;
+            if (scc.wr[ch][1] & 0x02) {
+                scc.ip |= scc_bit(ch, 1);
+            }
+        } else {
+            scc.buf_full[ch] = 1;               /* behind the byte being sent (a second one overwrites it, as in the chip) */
+        }
         return;
     }
     if (scc.ptr[ch] == 0) {
@@ -435,11 +514,25 @@ static void scc_write(uint32_t off, uint8_t d)
         return;
     }
     scc.wr[ch][scc.ptr[ch]] = d;
+    if (scc.ptr[ch] == 14) {                    /* the DPLL's commands: its source and its mode */
+        switch (d >> 5) {
+        case 4: scc.dpll_brg[ch] = 1; break;
+        case 5: scc.dpll_brg[ch] = 0; break;
+        case 6: scc.dpll_fm[ch] = 1; break;
+        case 7: scc.dpll_fm[ch] = 0; break;
+        }
+    }
     if (scc.ptr[ch] == 9) {
         scc.wr[0][9] = d; scc.wr[1][9] = d;
         if (d & 0xc0) {                         /* channel or hardware reset: nothing pending */
             if ((d & 0xc0) == 0xc0) scc.ip = 0;
             else scc.ip &= (d & 0x80) ? 0x07 : 0x38;
+            for (int c = 0; c < 2; c++) {       /* the reset channel's transmitter stops (0x80: A, 0x40: B) */
+                if ((d & 0xc0) == 0xc0 || (d & (c ? 0x80 : 0x40))) {
+                    scc.shifting[c] = 0;
+                    scc.buf_full[c] = 0;
+                }
+            }
         }
     }
     if (scc.ptr[ch] == 1 && !(d & 0x02)) scc.ip &= (uint8_t)~scc_bit(ch, 1);     /* Tx interrupts off */
@@ -607,7 +700,13 @@ void psmac_solo_reset(void)
     via.orb = via.ora = via.ddrb = via.ddra = via.acr = via.pcr = via.ifr = via.ier = 0; via.t1_run = via.t2_run = 0;
     via.next_vbl = now + VBL_TICKS; rtc.next_second = now + VIA_HZ;
     adb.state = ADB_IDLE; adb.irq = 0; adb.pending = 0; adb.datasize = 0;
-    for (int c = 0; c < 2; c++) { for (int i = 0; i < 16; i++) scc.wr[c][i] = 0; scc.ptr[c] = 0; scc.eom[c] = 1; scc.txbusy[c] = 0; }
+    for (int c = 0; c < 2; c++) {
+        for (int i = 0; i < 16; i++) {
+            scc.wr[c][i] = 0;
+        }
+        scc.ptr[c] = 0; scc.eom[c] = 1; scc.txbusy[c] = 0;
+        scc.shifting[c] = 0; scc.buf_full[c] = 0; scc.dpll_brg[c] = 0; scc.dpll_fm[c] = 0; scc.logged_ns[c] = 0;
+    }
     scc.ip = 0;
     iwm.lines = 0;
     psmac_scsidev_reset();
@@ -672,7 +771,7 @@ void psmac_solo_report(void)
        RiptideFix.img, 19 November) was invisible here when only disk 0 was counted (psmac_scsidev.c's lines) */
     psmac_scsidev_report();
     { extern void psmac_vblk_report(void); psmac_vblk_report(); }   /* Linux's virtio disk (psmac_vblk.c) */
-    kprintf("[PSMAC:SOLO]   SCC: %u writes, %u interrupts, pending %02x; A (modem) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR9 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x | B (printer) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x\n",
-            scc.writes, scc.irqs, scc.ip, scc.wr[1][1], scc.wr[1][3], scc.wr[1][4], scc.wr[1][5], scc.wr[1][9], scc.wr[1][10], scc.wr[1][11], scc.wr[1][12], scc.wr[1][14], scc.wr[1][15],
+    kprintf("[PSMAC:SOLO]   SCC: %u writes, %u interrupts, pending %02x, bytes at the clock's rate A %u B %u; A (modem) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR9 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x | B (printer) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x\n",
+            scc.writes, scc.irqs, scc.ip, scc.bytes[1], scc.bytes[0], scc.wr[1][1], scc.wr[1][3], scc.wr[1][4], scc.wr[1][5], scc.wr[1][9], scc.wr[1][10], scc.wr[1][11], scc.wr[1][12], scc.wr[1][14], scc.wr[1][15],
             scc.wr[0][1], scc.wr[0][3], scc.wr[0][4], scc.wr[0][5], scc.wr[0][10], scc.wr[0][11], scc.wr[0][12], scc.wr[0][14], scc.wr[0][15]);
 }
