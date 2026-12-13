@@ -20,6 +20,8 @@
  * The program calls invert(buffer, length) as usual. The first call loads the ARM half if the "Aurora68 Native"
  * extension is there and the kernel allows native calls (not in Classic Mode); from then on every call runs on the
  * ARM core, or on the 68k when there is no ARM to use. Call filters_dual_stop() before quitting.
+ * With mkdual.py --arm-only there is no 68k copy: without the ARM the routines do nothing and filters_dual_mode()
+ * answers a68DualNone. Use it only for work that is no use at a 68k's speed.
  *
  * What a marked routine may have, so that both halves agree (mkdual.py checks it):
  *   - parameters and result: int8_t..int64_t, uint8_t..uint64_t, float, double, void (result only), and pointers
@@ -83,7 +85,9 @@ int memcmp(const void *a, const void *b, size_t n);
 enum {
     a68DualAuto = 0,    /* the ARM core when there is one, else the 68k (the default) */
     a68Dual68k  = 1,    /* the 68k: for comparing, timing, or when the ARM half misbehaves */
-    a68DualArm  = 2     /* answered by NAME_dual_mode: the routines run on the ARM core */
+    a68DualArm  = 2,    /* answered by NAME_dual_mode: the routines run on the ARM core */
+    a68DualNone = 3     /* answered by NAME_dual_mode in a mkdual.py --arm-only build: no ARM core, so the routines
+                           do nothing and return 0 (the program should say it needs Aurora68 Native) */
 };
 
 #endif

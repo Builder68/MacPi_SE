@@ -158,6 +158,19 @@ filters_dual_stop();                 /* before quitting: frees the ARM half on t
 `filters_dual_mode()` says where the routines run (`a68DualArm` or `a68Dual68k`), `filters_dual_use(a68Dual68k)`
 sends every call to the 68k (to compare or time the two), `filters_dual_error()` gives the last A68Native error.
 
+**Dual or ARM only.** One question decides it: would the routine still be of use at the 68k's speed?
+
+| | `mkdual.py filters.c -o build/` (the default) | `mkdual.py filters.c -o build/ --arm-only` |
+|---|---|---|
+| With Aurora68 Native | the ARM core | the ARM core |
+| Without it | the same routines on the 68k | nothing: they return 0, and `filters_dual_mode()` is `a68DualNone` |
+| For | filters, codecs, a game's inner loops: faster on Aurora68, still right everywhere | work a 68k could never do in time (a whole game engine, real-time decoding); the source need not build for the 68k |
+
+With `--arm-only` the ARM half's globals also last from one call to the next (until `filters_dual_stop()`), so
+a whole engine can keep its state there; in a dual build they cannot be relied on, as a call may run on either side.
+Everything else is the same: the source, the rules below, the calls. An ARM-only program checks
+`filters_dual_mode() == a68DualArm` once at startup and, if not, says it needs Aurora68 Native.
+
 **The rules** (`a68dual.h` has them in full; `mkdual.py` checks the first two and says what is wrong):
 
 - Parameters and results are `int8_t` to `uint64_t`, `float`, `double`, or pointers; at most six 32-bit words of

@@ -68,6 +68,38 @@ static void check(const char *what, int ok)
 #define NS 5000
 static unsigned char outside[4096];        /* in the 68k program's own data: not the shared Mac RAM */
 
+#ifdef A68_TEST_ARM_ONLY
+/* mkdual.py --arm-only: the ARM core or nothing */
+static void run(const char *how)
+{
+	unsigned char *inv = mac_alloc(1000);
+	int16_t *snd = mac_alloc(8);
+	uint32_t i, before = calls_arm;
+	int arm = present;
+	char line[120];
+
+	for (i = 0; i < 1000; i++) inv[i] = (unsigned char)i;
+	snd[0] = 5; snd[1] = -7; snd[2] = 3; snd[3] = -2;
+	check(arm ? "arm-only: mode ARM with Aurora68 Native" : "arm-only: mode None without Aurora68 Native",
+	      filters_dual_mode() == (arm ? a68DualArm : a68DualNone));
+	invert(inv, 1000);
+	snprintf(line, sizeof line, "arm-only %s: invert %s", how, arm ? "done on the ARM" : "not done");
+	check(line, arm ? inv[0] == 0xff && inv[999] == (unsigned char)~(999 & 0xff) : inv[0] == 0 && inv[999] == (999 & 0xff));
+	check(arm ? "arm-only: lowest gives -7" : "arm-only: lowest gives 0", lowest(snd, 4) == (arm ? -7 : 0));
+	check(arm ? "arm-only: scale gives -3.375" : "arm-only: scale gives 0", scale(-1.5f, 2.25f) == (arm ? -3.375f : 0.0f));
+	check("arm-only: the error says why", filters_dual_error() == (arm ? 0 : a68nErrNone));
+	if (arm) {
+		memset(outside, 0x0f, sizeof outside);
+		invert(outside, sizeof outside);
+		check("arm-only: a buffer outside the Mac's RAM is left alone", outside[0] == 0x0f && filters_dual_error() == a68nErrFault);
+		check("arm-only: the next call goes to the ARM", lowest(snd, 4) == -7 && filters_dual_mode() == a68DualArm);
+		check("arm-only: 6 calls on the ARM", calls_arm - before == 6);
+	} else {
+		check("arm-only: no ARM calls", calls_arm == before);
+	}
+	filters_dual_stop();
+}
+#else
 static void run(const char *how)
 {
 	unsigned char *pic = mac_alloc(RB * H), *b1 = mac_alloc(RB * H), *b2 = mac_alloc(RB * H);
@@ -168,6 +200,7 @@ static void run(const char *how)
 	}
 	filters_dual_stop();
 }
+#endif
 
 int main(int argc, char **argv)
 {

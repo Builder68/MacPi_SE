@@ -27,5 +27,15 @@ st=0
 qemu-m68k "$B/dual_mac_test" "$B/shared" "$B/req" "$B/rep" || st=1
 wait $ARM || st=1
 qemu-m68k "$B/dual_mac_test" "$B/shared" "$B/req" "$B/rep" none || st=1
+# the same source with --arm-only: no 68k copy, the ARM core or nothing (the ARM half is the same)
+python3 "$SDK/mkdual.py" "$SDK/examples/dual/filters.c" -o "$B/arm-only" --arm-only --no-build >/dev/null
+cp "$B/filters_armc.h" "$B/arm-only/"
+m68k-linux-gnu-gcc -m68020 -O2 -std=gnu99 -static -Wall -Wno-unused-function -DA68_TEST_ARM_ONLY -I"$SDK" \
+    -I"$B/arm-only" -I"$SDK/examples/dual" -o "$B/dual_armonly_test" "$HERE/dual_mac_test.c"
+qemu-aarch64_be "$B/dual_arm_host" "$B/shared" "$B/req" "$B/rep" &
+ARM=$!
+qemu-m68k "$B/dual_armonly_test" "$B/shared" "$B/req" "$B/rep" || st=1
+wait $ARM || st=1
+qemu-m68k "$B/dual_armonly_test" "$B/shared" "$B/req" "$B/rep" none || st=1
 rm -f "$B/shared" "$B/req" "$B/rep"
 exit $st
