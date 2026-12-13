@@ -338,6 +338,7 @@ def gen_mac(base, src, routines, sig):
     o.append("""
 static A68NHandle %(b)s_h;
 static short %(b)s_mode, %(b)s_want, %(b)s_err;
+static unsigned char %(b)s_faults[%(n)d];    /* each routine's faults in a row: at 8 it stays on the 68k */
 
 static void %(b)s_start(void)
 {
@@ -364,19 +365,24 @@ static void %(b)s_start(void)
 }
 
 /* 1 if the ARM core did it; 0 if the 68k must. A crash or a time-out (the Pi's log says which) sends only that
-   call to the 68k; anything else (native calls turned off, the image gone) every call from then on. */
+   call to the 68k, unless that routine has failed 8 times in a row (then it stays on the 68k); anything else
+   (native calls turned off, the image gone) sends every call there from then on. */
 static short %(b)s_call(unsigned long sel, const unsigned long *args, short n, unsigned long *hi, unsigned long *lo)
 {
 \tshort st;
 \tif (!%(b)s_mode)
 \t\t%(b)s_start();
-\tif (%(b)s_mode != a68DualArm)
+\tif (%(b)s_mode != a68DualArm || %(b)s_faults[sel] >= 8)
 \t\treturn 0;
 \tst = A68NativeCallv(%(b)s_h, sel, args, n, hi, lo, 0);
-\tif (st == a68nOK)
+\tif (st == a68nOK) {
+\t\t%(b)s_faults[sel] = 0;
 \t\treturn 1;
+\t}
 \t%(b)s_err = st;
-\tif (st != a68nErrFault && st != a68nErrTimeout) {
+\tif (st == a68nErrFault || st == a68nErrTimeout) {
+\t\t%(b)s_faults[sel]++;
+\t} else {
 \t\tA68NativeFree(%(b)s_h);
 \t\t%(b)s_h = 0;
 \t\t%(b)s_mode = a68Dual68k;
@@ -397,6 +403,7 @@ void %(b)s_dual_stop(void)
 \t\tA68NativeFree(%(b)s_h);
 \t%(b)s_h = 0;
 \t%(b)s_mode = 0;
+\tmemset(%(b)s_faults, 0, sizeof %(b)s_faults);
 }
 
 void %(b)s_dual_use(short how)
@@ -409,7 +416,7 @@ short %(b)s_dual_error(void)
 {
 \treturn %(b)s_err;
 }
-""" % {"b": b, "magic": MAGIC, "sig": sig, "src": src})
+""" % {"b": b, "magic": MAGIC, "sig": sig, "src": src, "n": len(routines) + 1})
     for i, r in enumerate(routines):
         o.append("\n%s\n{\n" % proto(r))
         ps = r["params"]

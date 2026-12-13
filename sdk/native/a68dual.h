@@ -54,8 +54,18 @@ typedef short int16_t;
 typedef unsigned short uint16_t;
 typedef long int32_t;
 typedef unsigned long uint32_t;
+typedef unsigned long uintptr_t;
 #include <stddef.h>
 #endif
+
+/* A Mac address kept inside a struct that both halves read: pointers are 4 bytes on the 68k and 8 on the ARM, so
+   such a struct holds a68_addr (32 bits), made with A68_ADDR(p) and followed with A68_PTR(type, address). The ARM
+   code sees the Mac's memory at the Mac's own addresses, so both are casts and cost nothing. The address must be a
+   clean 32-bit one (StripAddress it in 24-bit mode). Unlike the parameters, nothing checks it: a bad one stops the
+   call with a fault, and that call runs on the 68k instead. */
+typedef uint32_t a68_addr;
+#define A68_ADDR(p)        ((a68_addr)(uintptr_t)(p))
+#define A68_PTR(type, a)   ((type)(uintptr_t)(a))
 
 /* marks a routine for mkdual.py; each half's copy is static to its own file */
 #define A68_DUAL static

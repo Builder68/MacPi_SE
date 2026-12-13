@@ -96,3 +96,21 @@ A68_DUAL float scale(float x, float by)
 {
 	return x * by;
 }
+
+/* a list built by the 68k program, walked here: the links are a68_addr (32 bits on both sides) followed with
+   A68_PTR, as a Quake span or surface list would be (a68dual.h). Only the first node is a checked parameter. */
+struct node {
+	a68_addr next;          /* the next node's Mac address, 0 at the end */
+	int32_t value;
+};
+
+A68_DUAL int32_t sum_list(const struct node *first A68_LEN(1), uint32_t max)
+{
+	int32_t sum = 0;
+	const struct node *n = first;
+	while (n && max--) {
+		sum += n->value;
+		n = A68_PTR(const struct node *, n->next);
+	}
+	return sum;
+}

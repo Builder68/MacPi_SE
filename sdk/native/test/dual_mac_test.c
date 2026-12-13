@@ -125,6 +125,24 @@ static void run(const char *how)
 	snprintf(line, sizeof line, "scale (floats): %g and %g", (double)f1, (double)f2);
 	check(line, f1 == f2 && f1 == -3.375f);
 
+	{
+		/* a linked list in the Mac's RAM, links as a68_addr */
+		struct node *nodes = mac_alloc(sizeof(struct node) * 100);
+		int32_t s1, s2, k;
+		for (k = 0; k < 100; k++) {
+			nodes[k].value = k * k - 2000;
+			nodes[k].next = k < 99 ? A68_ADDR(&nodes[k + 1]) : 0;
+		}
+		filters_dual_use(arm ? a68DualAuto : a68Dual68k);
+		filters_dual_mode();
+		before = calls_arm;
+		s1 = sum_list(nodes, 1000);
+		filters_dual_use(a68Dual68k);
+		s2 = sum_list(nodes, 1000);
+		snprintf(line, sizeof line, "sum_list (links as a68_addr): %ld and %ld", (long)s1, (long)s2);
+		check(line, s1 == s2 && s1 == 128350 && calls_arm - before == (arm ? 1u : 0u));
+	}
+
 	if (arm) {
 		/* a buffer the ARM cannot reach: refused there, done by the 68k, the ARM kept for the next call */
 		filters_dual_use(a68DualAuto);
@@ -139,6 +157,14 @@ static void run(const char *how)
 		      && calls_arm - before == 2 && filters_dual_mode() == a68DualArm);
 		/* a null pointer stays null (n = 0: nothing touched) */
 		check("a null pointer with no length", crc32(0, 0, 0) == 0 && calls_arm - before == 3);
+		/* a routine that keeps faulting stays on the 68k after 8 in a row; the others go on on the ARM */
+		for (i = 0; i < 10; i++)
+			invert(outside, sizeof outside);
+		before = calls_arm;
+		invert(outside, sizeof outside);
+		check("8 faults in a row: that routine stays on the 68k", calls_arm == before && outside[0] == 0x0f);   /* 12 inversions */
+		check("... the other routines still go to the ARM", crc32(pic, 100, 0) == crc32_68k(pic, 100, 0)
+		      && calls_arm == before + 1);
 	}
 	filters_dual_stop();
 }

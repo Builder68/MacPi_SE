@@ -103,8 +103,9 @@ static int hmain(char **argv)
 	long fd = sys(S_OPENAT, -100, (long)argv[1], 2, 0, 0, 0), rq, rp;
 	uint32_t q[8], r[4];
 	if (fd < 0) { put("dual_arm_host: no shared file\n"); return 1; }
-	mac = (uint8_t *)sys(S_MMAP, 0, MAC_SIZE, 3, 1, fd, 0);
-	if ((long)mac < 0 && (long)mac > -4096) { put("dual_arm_host: mmap failed\n"); return 1; }
+	/* as on Aurora68, the Mac's memory at the Mac's own addresses: MAP_SHARED | MAP_FIXED at MAC_BASE */
+	mac = (uint8_t *)sys(S_MMAP, MAC_BASE, MAC_SIZE, 3, 1 | 0x10, fd, 0);
+	if (mac != (uint8_t *)(uintptr_t)MAC_BASE) { put("dual_arm_host: mmap failed\n"); return 1; }
 	rq = sys(S_OPENAT, -100, (long)argv[2], 0, 0, 0, 0);
 	rp = sys(S_OPENAT, -100, (long)argv[3], 1, 0, 0, 0);
 	if (rq < 0 || rp < 0) { put("dual_arm_host: no pipes\n"); return 1; }

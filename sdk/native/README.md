@@ -168,13 +168,18 @@ sends every call to the 68k (to compare or time the two), `filters_dual_error()`
   calls (each half has its own).
 - Pointers are 64 bits on the ARM: `p[x - rowbytes]` with unsigned `x` and `rowbytes` wraps round to the right
   byte on the 68k but points 4 GB away on the ARM. Use `int32_t` indexes or a pointer to the row.
+- A Mac address kept inside a structure (a linked list's `next`, a table of buffers) is not checked: keep it as
+  `a68_addr` (32 bits on both sides), store it with `A68_ADDR(p)` and use it with `A68_PTR(type, a)`. On the ARM
+  it is the same address; a wrong one faults and that call runs on the 68k. In 24-bit mode, pass addresses through
+  `StripAddress` first.
 - Doubles: the 68k computes in the 68881's 80 bits and rounds at the end, the ARM rounds every step, so results
   can differ in the last digits.
 
 When the ARM half crashes or runs past the time limit, that call is done again on the 68k (so a routine that
 changes its buffer in place may see work half done: write such routines to read one buffer and write another, or
-check `_dual_error()`); when native calls are refused altogether (Classic Mode turned on, the image gone), every
-call goes to the 68k from then on.
+check `_dual_error()`). A routine whose ARM half fails eight calls in a row stays on the 68k (the others still go
+to the ARM). When native calls are refused altogether (Classic Mode turned on, native calls turned off in the
+Aurora68 Accelerator panel, the image gone), the image is freed and every call goes to the 68k from then on.
 
 `examples/dual/` has `filters.c` (invert, blur, CRC-32, a 64-bit sum, a signed result, doubles and floats) and
 Aurora68 Dual Example (`dualdemo.c`, `make -C mac dual`), which runs each routine both ways and shows both times.
