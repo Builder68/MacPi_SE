@@ -194,3 +194,11 @@ mac/build/pointer_test
 # Local material, never committed
 /photos/
 *.sit
+# native ARM calls (mac/native, sdk/native): the ARM image's objects and the generated C array; the INIT's object
+mac/build/native/
+mac/build/a68ninit.o
+# host tests' binaries (tools/*_test.c)
+mac/build/memcost_test
+mac/build/memcost_test_*
+mac/build/pcplace_test
+mac/build/scc_clock_test
