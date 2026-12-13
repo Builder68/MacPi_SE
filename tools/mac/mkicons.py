@@ -949,6 +949,28 @@ def g_agent(n):
     return draw
 
 
+def g_installer(n):
+    """Aurora68 Installer (13 December 2026): an arrow down into an open box"""
+    def draw(c, box):
+        if n == 32:
+            x, y = centre(box, 18, 18)
+            c.fill(x + 1, y + 9, x + 16, y + 17, (1, NAVY))          # the box: black at one bit, navy in colour
+            c.rect(x, y + 8, x + 17, y + 17, INK_K)
+            c.hline(x + 2, x + 15, y + 11, (0, CYAN))                 # its label, white at one bit
+            c.hline(x + 2, x + 15, y + 13, (0, CYAN))
+            ax = x + 8                                                # the arrow, two pixels wide
+            c.fill(ax, y, ax + 1, y + 6, (1, VIOLET))
+            for k in range(4):
+                c.hline(ax - 3 + k, ax + 4 - k, y + 4 + k, (1, VIOLET))
+        else:
+            x, y = centre(box, 9, 9)
+            c.fill(x, y + 4, x + 8, y + 8, (1, NAVY))
+            c.rect(x, y + 4, x + 8, y + 8, INK_K)
+            c.vline(x + 4, y, y + 3, (1, VIOLET))
+            c.hline(x + 2, x + 6, y + 2, (1, VIOLET)); c.hline(x + 3, x + 5, y + 3, (1, VIOLET))
+    return draw
+
+
 def g_common(n):
     """the extensions' common icon: 68"""
     def draw(c, box):
@@ -1032,6 +1054,7 @@ PROGRAMS = {
     'mouse':     ('Aurora68 Mouse', 'ext', g_mouse, []),
     'keyboard':  ('Aurora68 Keyboard', 'ext', g_keyboard, []),
     'accel':     ('Aurora68 Accelerator', 'ext', g_accel, []),
+    'installer': ('Aurora68 Installer', 'app', g_installer, []),
     'common':    ('Aurora68 extension', 'ext', g_common, []),
 }
 DOCS = {'doc-MPG3': 'MPG3', 'doc-AIFF': 'AIFF', 'doc-WAVE': 'WAVE', 'doc-FLAC': 'FLAC', 'doc-OggS': 'OggS', 'doc-M4A ': 'M4A ', 'doc-pref': 'pref', 'doc-MPEG': 'MPEG', 'doc-MPG ': 'MPG '}

@@ -31,14 +31,20 @@ The layout (the build products of `make -C mac`, their Finder names inside the M
                               Decoder extension's MPEG-1 import, 23 November 2026)
       Aurora68 PC/            Aurora68 PC (the PC card, docs/19-pc-card.md)
       Aurora68 Apple II/      Aurora68 Apple II (the Apple II card, docs/20-apple-ii-card.md)
+      Aurora68 Quake/         Aurora68 Quake (Quake on the Pi's ARM core, mac/quake), Read Me: the game's data is the
+                              user's own (an id1 folder with pak0.pak beside the program)
+      Aurora68 Browser/       Aurora68 Browser (NetSurf, its engine on the ARM core or the 68k, mac/browser; built
+                              there with make app, mac/browser/build/mac)
       Display/                Aurora68 Display, Aurora68 Screens, Aurora68 Colour, Aurora68 Depth 8
       Network/                Aurora68 Network, Aurora68 Wi-Fi, Aurora68 Bluetooth, Aurora68 Ping
-      System/                 Aurora68 Slots, Aurora68 Log, Aurora68 Status, Aurora68 Native Demo
+      System/                 Aurora68 Slots, Aurora68 Log, Aurora68 Status, Aurora68 Native Demo, Aurora68 Life
       Lagoon/                 Lagoon, Lagoon EtherTalk, Lagoon Read Me     (with --lagoon: network shares on the
                               desktop through AppleShare, docs/09 "Lagoon on the programs disk")
       Extensions (to install)/  Aurora68 Disk, Aurora68 Machine, Aurora68 Screen Setup, Aurora68 Sound,
                               Aurora68 Menu Extras, Aurora68 Agent, Aurora68 Native, Read Me     (stage and disk only;
                               install puts them into the System Folder)
+    Aurora68 Installer        beside the folder (stage and disk): on the Mac it puts the programs, extensions and
+                              control panels on the startup disk, as install does here (mac/installer, 13 December 2026)
 
 --remove-old takes away the programs' files under their names before 21 November 2026 (PiPlay,
 PiDisk, "Sound PiStorm", "Wi-Fi & Bluetooth"...) from the System Folder, Extensions, Startup Items,
@@ -58,6 +64,8 @@ APPS = [
     ('Aurora68-Video.bin', 'Aurora68 Video', 'Aurora68 Video'),
     ('Aurora68-PC.bin', 'Aurora68 PC', 'Aurora68 PC'),
     ('Aurora68-AppleII.bin', 'Aurora68 Apple II', 'Aurora68 Apple II'),
+    ('Aurora68-Quake.bin', 'Aurora68 Quake', 'Aurora68 Quake'),
+    ('../browser/build/mac/Aurora68-Browser.bin', 'Aurora68 Browser', 'Aurora68 Browser'),
     ('Aurora68-Display.bin', 'Display', 'Aurora68 Display'),
     ('Aurora68-Screens.bin', 'Display', 'Aurora68 Screens'),
     ('Aurora68-Colour.bin', 'Display', 'Aurora68 Colour'),
@@ -70,7 +78,26 @@ APPS = [
     ('Aurora68-Log.bin', 'System', 'Aurora68 Log'),
     ('Aurora68-Status.bin', 'System', 'Aurora68 Status'),
     ('Aurora68-NativeDemo.bin', 'System', 'Aurora68 Native Demo'),
+    ('Aurora68-Life.bin', 'System', 'Aurora68 Life'),
 ]
+# beside the folder Aurora68 (stage, disk): the Mac's own installer
+INSTALLER = 'Aurora68-Installer.bin'
+# a Read Me inside a program's folder (stage, disk, install)
+FOLDER_README = {
+    'Aurora68 Quake': ('Quake Read Me', """Aurora68 Quake
+
+id Software's Quake running on the Raspberry Pi's ARM core, in a Mac window that can be resized and zoomed, with
+its sound through the Sound Manager. It needs Aurora68's native ARM calls (the Aurora68 Native extension, kernel
+0.23 or later, native calls not turned off in the Aurora68 Accelerator panel) and a screen of 256 colours or more.
+
+Quake's game data is not included. Put Quake's id1 folder (with pak0.pak; pak1.pak too for the full game) in
+this folder, beside Aurora68 Quake: the shareware episode or your own copy of the game.
+
+Aurora68 Quake wants a 40 MB memory partition. Quake's code is free software under the GNU General Public
+License, version 2 or later; its source is in the Aurora68 sources (mac/quake).
+"""),
+}
+
 EXTENSIONS = [
     ('Aurora68-Disk.bin', 'Aurora68 Disk'),
     ('Aurora68-Machine.bin', 'Aurora68 Machine'),
@@ -95,6 +122,9 @@ MUSIC_TYPES = {'.mp3': 'MPG3', '.aif': 'AIFF', '.aiff': 'AIFF', '.aifc': 'AIFC',
 FILM_TYPES = {'.mpg': 'MPEG', '.mpeg': 'MPEG', '.m1v': 'MPEG', '.mpv': 'MPEG'}
 
 EXT_README = """Aurora68 extensions
+
+Aurora68 Installer, at the top of the Aurora68 disk, does all of this for you: it puts each extension and control
+panel in its place on the startup disk, moves the old ones aside and offers to restart. By hand:
 
 Copy these into the System Folder (System 6) or drop them on the closed System Folder (System 7,
 which puts them into Extensions), then restart. Take out the old ones first if they are there:
@@ -234,6 +264,10 @@ def stage(build, out, lagoon=None):
         os.makedirs(d, exist_ok=True)
         shutil.copy2(build_path(build, f), d)
     os.makedirs(os.path.join(root, 'Aurora68 Play', 'Music'), exist_ok=True)
+    for folder, (name, text) in FOLDER_README.items():
+        with open(os.path.join(root, folder, name + '.txt'), 'w') as t:
+            t.write(text)
+    shutil.copy2(build_path(build, INSTALLER), out)
     d = os.path.join(root, EXT_FOLDER)
     os.makedirs(d, exist_ok=True)
     for f, _ in EXTENSIONS:
@@ -257,6 +291,9 @@ def put_apps(h, build, top):
         h.mkdir(f'{top}:{folder}')
         h.put(build_path(build, f), f'{top}:{folder}')
     h.mkdir(f'{top}:Aurora68 Play:Music')
+    for folder, (name, text) in FOLDER_README.items():
+        if not h.exists(f'{top}:{folder}:{name}'):
+            readme(h, f'{top}:{folder}', text, name)
 
 
 def readme(h, folder, text=EXT_README, name='Read Me'):
@@ -287,9 +324,10 @@ def disk(build, image, part, lagoon=None):
             h.put(build_path(build, f), f':{FOLDER}:{EXT_FOLDER}')
         readme(h, f':{FOLDER}:{EXT_FOLDER}')
         lg = put_lagoon(h, lagoon, f':{FOLDER}')
+        h.put(build_path(build, INSTALLER), '')
     finally:
         h.close()
-    print(f"{image}: the Aurora68 folder{' and Lagoon' if lg else ''}")
+    print(f"{image}: Aurora68 Installer and the Aurora68 folder{' with Lagoon' if lg else ''}")
 
 
 def install(build, image, part, music, remove_old, rebuild_desktop, startup_log, films=None, films_creator='A68V'):

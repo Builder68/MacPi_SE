@@ -405,6 +405,33 @@ quake-test: $(B)/qhost
 	qemu-aarch64_be $(B)/qhost $(QDATA) 300 640 400 1 32 $(B)/qhost.ppm RESIZE=800x500 SOUND=$(B)/qhost.wav
 .PHONY: quake quake-test
 
+# ---- Aurora68 Installer (13 December 2026): the release's programs, extensions and control panels onto the startup
+# disk, from the folder Aurora68 beside it (mac/installer). Its Toolbox list is c/traps.txt and installer/traps.txt,
+# its File Manager calls installer/fs.s, its glue in build/in/; it goes at the top of the Apps disk (tools/mkrelease.sh) ----
+IN_CFLAGS = $(subst -I$(B),-I$(B)/in,$(CFLAGS))
+$(B)/installer_traps.txt: c/traps.txt installer/traps.txt
+	@mkdir -p $(B)
+	cat c/traps.txt installer/traps.txt > $@
+$(B)/in/toolbox_glue.s $(B)/in/toolbox_gen.h: $(B)/installer_traps.txt ../tools/mac/mktraps.py
+	@mkdir -p $(B)/in
+	$(PY) ../tools/mac/mktraps.py $< -s $(B)/in/toolbox_glue.s -H $(B)/in/toolbox_gen.h
+$(B)/in/toolbox_glue.o: $(B)/in/toolbox_glue.s
+	$(AS) -o $@ $<
+$(B)/in/fs.o: installer/fs.s
+	@mkdir -p $(B)/in
+	$(AS) -o $@ $<
+$(B)/in/libc.o: c/libc.c c/toolbox.h $(B)/in/toolbox_gen.h
+	$(CC) $(IN_CFLAGS) -c -o $@ $<
+$(B)/in/installer.o: installer/installer.c c/screens.h c/toolbox.h $(B)/in/toolbox_gen.h
+	$(CC) $(IN_CFLAGS) -c -o $@ $<
+IN_KIT = $(B)/crt0.o $(B)/in/toolbox_glue.o $(B)/in/libc.o $(B)/in/fs.o
+$(B)/in/installer.elf: $(IN_KIT) $(B)/in/installer.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(IN_KIT) $(B)/in/installer.o $(LIBGCC)
+$(B)/Aurora68-Installer.bin: $(B)/in/installer.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Installer" --creator A68U --size 384 --icons installer --version 0.23 -o $@
+installer: $(B)/Aurora68-Installer.bin
+.PHONY: installer
+
 # ---- Aurora68 Dual Example (sdk/native/a68dual.h, mkdual.py): routines written once, on the ARM core when Aurora68
 # Native is there, else on the 68k. mkdual.py writes build/dual/filters_dual.[ch] and builds the ARM half.
 DUALEX = $(SDKN)/examples/dual

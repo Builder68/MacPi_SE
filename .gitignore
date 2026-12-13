@@ -217,3 +217,12 @@ mac/build/dual-test/
 mac/build/Aurora68-DualExample.bin
 mac/build/Aurora68-Quake.bin
 sdk/native/build/
+# Aurora68 Life (sdk/native/examples/life) and Aurora68 Installer (mac/installer): built by tools/mkrelease.sh
+mac/build/life/
+mac/build/Aurora68-Life.bin
+mac/build/in/
+mac/build/installer_traps.txt
+mac/build/Aurora68-Installer.bin
+# the Quake harness's pictures and sound (make quake-test)
+mac/build/*.ppm
+mac/build/*.wav

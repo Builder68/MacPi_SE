@@ -1,5 +1,83 @@
 # Aurora68 release notes
 
+## 0.23 — native ARM programs (Quake with sound, a web browser), Classic Mode and period accelerators, an installer on the Mac (13 December 2026)
+
+A 68k release. To update, replace `kernel8.img` and `Aurora68-Apps.img` on the card and keep your `config.txt`,
+`cmdline.txt`, declaration ROMs and disk images; the declaration ROMs have not changed since 0.22. Then open
+Aurora68 Installer on the Aurora68 disk.
+
+- **Aurora68 Installer, and every program on the Aurora68 disk (new).** `Aurora68-Apps.img` now holds all of the
+  programs and utilities (16 MB, 4 MB before), with Aurora68 Installer at its top. The installer copies the
+  programs into a folder "Aurora68" on your startup disk, each extension into Extensions and each control panel
+  into Control Panels, by file type (System 6: the System Folder). What it replaces, and the November names
+  (PiDisk, PiMach, Sound PiStorm, PiPlay...), go into "Aurora68 Old Versions" at the top of the disk; nothing is
+  deleted. Untick folders you do not want. When the folder Aurora68 is already on the startup disk it moves the
+  files instead of copying them. Then Restart. It fits the SE's 512 x 342 screen and runs on System 6.0.8 and 7
+  (docs/09, "Aurora68 Installer"). Mac programs and release.
+- **Native ARM code from Mac programs (new).** A classic Mac program can now hand work to the Pi's ARM core: the
+  68k waits while the ARM code runs, many times faster. The **Aurora68 Native** extension makes it available
+  (Gestalt 'a68n'). ARM code runs unprivileged, under a watchdog, and cannot crash the Mac; it can ask the Mac
+  for files and memory while it runs. For programmers, `sdk/native` (Native SDK 1.1.1) has the headers, a small
+  C library and `mkdual.py`, which builds one C source for both processors: the ARM when Aurora68 Native is
+  there, the 68k when it is not. Examples: **Aurora68 Native Demo**, a Mandelbrot explorer that times the 68k
+  against the ARM, and **Aurora68 Life** (docs/08 items 192-194). Off in Classic Mode, and switchable in the
+  Accelerator panel. Kernel and Mac programs.
+- **Aurora68 Quake (new).** id Software's Quake running on the ARM core, in a Mac window that resizes and zooms.
+  Quake mixes its sound on the ARM and the Mac plays it through the Sound Manager (16-bit stereo at 22,050 Hz with
+  Sound Manager 3.0, 8-bit mono otherwise). The title bar says "(ARM)". Quake's
+  game data is not included: put your own id1 folder (pak0.pak, the shareware episode or the full game) beside the
+  program. Needs 256 colours or more and a 40 MB memory partition (mac/quake/README.md). Mac programs.
+- **Aurora68 Browser 1.0.1 (new).** The NetSurf web browser as a classic Mac program, with HTTPS (TLS 1.2),
+  CSS, PNG and JPEG pictures. Its engine runs on the ARM core when Aurora68 Native is there, otherwise on the 68k,
+  and it goes on the network through MacTCP or Riptide. 1.0.1 fixes "not enough memory for the page" on long pages
+  (mac/browser/README.md). Mac programs.
+- **Aurora68 Accelerator control panel and Classic Mode (new).** The 68k can run at the speed of a vintage
+  accelerator card (Mercury, TransWarp, Gemini, VANDAL and others, or the SE's own 68000) or at the Pi's full
+  speed, changed while the Mac runs; `mac.accel=` sets it at the start. Its pages:
+  - **Classic Mode** makes the whole Mac one of that card's time from the next start: its memory and FPU, no
+    System newer than it ran, and the Pi's additions (WiFi, Bluetooth, USB, the HDMI screen and the rest) left
+    out, each with its own box.
+  - **Disk** makes the disk images answer at the pace of a hard disk of the time (Apple's 20 MB drive of 1987,
+    the 40SC or 80SC).
+  - **Memory**: each 68k instruction is costed in the card's own clocks.
+  - **Features** turns native ARM code and the Pi's additions off at full speed.
+
+  docs/08 items 185-187. Kernel and Mac programs.
+- **Aurora68 Status 2.1.** A fourth dial, Native ARM: how much of each second the Mac spends running ARM code
+  while Quake or the Native Demo runs), or "off" and why. The remote control's `pi` answer has the same numbers (`native_arm`,
+  `native_arm_load`, `native_arm_calls`). Kernel and Mac programs.
+- **SE timing from its gate array.** The SE's sound word 0 is read at the VBL as on a real SE, and the bus's
+  video share is set to 1.18, from a re-implementation of the SE's BBU read from its die (docs/08 item 188).
+  Kernel.
+- **SE floppy.** The IWM's read guard follows the SE's 15.6672 MHz IWM clock: `mac.iwmgap` is 1200 ns on the SE,
+  2000 ns on the Plus, 512Ke, 512K and 128K. Reads with the motor off no longer start the guard (docs/08 item
+  191). Kernel.
+- **Early Macs and the solo board.**
+  - From an outside audit: Card P's status and /BERR after the start's reset, the ROM overlay switched off after
+    an outside reset, and the Plus-class SCC's long and odd-word accesses made as a 68000 makes them (docs/08
+    item 190).
+  - The solo board's SCC runs on the SE's 3.672 MHz clock and sends at the programmed rate (docs/08 item 189).
+
+  Kernel.
+- **Control panels.** PaintOval and EraseOval were swapped in the C programs' trap list, which drew some of the
+  Mouse and Keyboard panels' round marks wrongly. Mac programs.
+- **Aurora68 Emulator for macOS** (`tools/macapp`, source only): a Mac application that runs the Pi 3 kernel in
+  QEMU on a development Mac, as the 68k or the Power Macintosh, with a release's kernel inside it and a resizable,
+  full-screen window.
+
+Not in this release: the hosted macOS build of the kernel (in progress), and the diagnostic branch for
+MacQuake68k (item 183's fix in 0.22 replaced it). Card P (the PDS card) stays on hold: its CPLD change from the
+audit is in `hardware/` but no board has been built. The Power Macintosh is as in 0.22 (the same kernel).
+
+Tested in the project's testbed (QEMU's Pi 3 with System 7.1): the installer copying to and moving on a startup
+disk at 1024 x 768 and 512 x 342, Quake with sound, the Browser on local test pages, Status 2.1, the
+Accelerator panel's pages. Real hardware: the owner's SE for the earlier kernels of this line; the installer,
+Quake and the Browser have not been tried on real hardware yet.
+
+Downloads: `Aurora68-0.23.zip` (the 68k Macintosh: kernel, boot files, declaration ROMs, Mac programs and the
+Aurora68 Apps disk with Aurora68 Installer) and `AuroraPPC-0.23.zip` (the same kernel with the Power Macintosh's
+boot files). You add your own ROM and system software, and your own Quake data.
+
 ## 0.22 — Mac OS 9.2.2, a smooth pointer on big HDMI screens, the SE's ADB mouse at a Mac's pace (8 December 2026)
 
 A Power Macintosh release: everything below is for `mac.cpu=ppc` except the last three items, which are for the

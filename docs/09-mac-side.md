@@ -63,6 +63,7 @@ the About boxes, the Apple menu's About item, Balloon Help, alerts and the log:
 | Sound PiStorm (extension) | Aurora68 Sound | `Aurora68-Sound.bin` | PSMC | `[MAC] A68 Sound:` |
 | Wi-Fi & Bluetooth (extension) | Aurora68 Wi-Fi & Bluetooth; Aurora68 Menu Extras since 23 November 2026 | `Aurora68-WiFi-Bluetooth.bin`; `Aurora68-MenuExtras.bin` since 23 November | PSWM | `[MAC] Menu Extras:` |
 | (new, 21 November 2026) | Aurora68 Agent (extension) | `Aurora68-Agent.bin` | PIAG | `[MAC] A68 Agent:` |
+| (new, 13 December 2026) | Aurora68 Installer | `Aurora68-Installer.bin` | A68U | |
 
 What did not change: creator codes and file types (documents, preferences and the Finder's associations keep
 working), the drivers' names (`.PiDisk`, `.ENET`, `.PiInput`, `.Display_Video_PiStorm`...), the declaration
@@ -154,6 +155,64 @@ Licences: Lagoon is GPL-2.0-only, Aurora68's Mac programs MPL-2.0. They are sepa
 on one disk (an aggregate, GPL-2.0 section 2), nothing of one linked into the other, so each keeps its
 licence; the Read Me names Lagoon's licence and where its source is, and the release's zip already
 carries the GPL-2.0 text (`LICENSES/`). Lagoon needs Riptide, which the release does not carry yet.
+
+### Aurora68 Installer: the release onto the startup disk, from the Mac (13 December 2026)
+
+Packaging release 0.23, the owner asked for "a new disk image of all the tools and utilities" and "an installer to
+move or install to the primary boot system disk". Until then the Apps disk held the programs in their folders and
+a Read Me saying where each extension goes; on a PC, `aurora68-layout.py install` did the rest to an image the
+Mac was not running from. Aurora68 Installer (`mac/installer/installer.c`, C kit, 68020 code, System 6.0.8 and
+7) does it on the Mac itself, from the folder "Aurora68" beside it, and sits at the top of the Apps disk.
+
+- **What goes where.** Each folder of programs that is ticked goes into the folder "Aurora68" at the top of the
+  startup disk, with the folders inside it (Aurora68 Play's Music). Every extension goes into the System
+  Folder's Extensions folder and every control panel into Control Panels, by its file type, wherever it is in
+  the tree. Extensions are types INIT, adev, RDEV, appe, PRER and thng; control panels are cdev. That takes in
+  "Extensions (to install)" and Lagoon's Lagoon EtherTalk (an adev) with no list in the program. The folders
+  come from the Folder Manager (`FindFolder` 'macs', 'extn', 'ctrl', 'strt'). On System 6 they are the System
+  Folder itself: the volume's blessed folder, from `PBHGetVInfo` on BootDrive. The Read Me in "Extensions (to
+  install)" stays on the Apps disk.
+- **Nothing is deleted.** A file already there under the same name is moved (`PBCatMove`) into "Aurora68 Old
+  Versions" at the top of the disk before the new one goes in. So are the programs' names from before 21 November
+  2026: the extensions PiDisk, PiMach, PiScrn, Sound PiStorm and the two Wi-Fi & Bluetooth always, and the old
+  programs (PiPlay ... PiDepth 8) when the window's last check box is ticked. They are looked for in the System
+  Folder, Extensions, Control Panels, Startup Items, the top of the disk, Utilities and Apps (the lists of
+  `aurora68-layout.py`). Two copies of an extension would both start. A running extension can be moved but not
+  deleted. If "Aurora68 Old Versions" already has a file of that name, the older one is deleted; if it is still
+  open, it is renamed "NAME 2".
+- **Copy or move.** From another disk (the Apps disk, a floppy, a server) the files are copied: both forks in
+  32 KB pieces, then the Finder information, the extended Finder information and the dates. On the startup disk
+  (the folder Aurora68 unpacked there from the zip's `Mac/`) they are moved, which needs no room and no time.
+  Programs already in their place are left alone. Each new file's "has been inited" Finder flag is cleared so
+  that the Finder reads its bundle and icons again.
+- **The window.** It fits the SE's 512 x 342 screen: a document window without a close box, the release's
+  number, a check box per folder (two columns, the extensions first) and one for the old names. Below them, the
+  startup disk's name with the room needed and free (each fork rounded to the disk's allocation block; with too
+  little room it says which program is largest). Quit and Install, the default outlined. While it works: a
+  progress bar, the file's name, and Command-period stops between files. At the end a box says how many files
+  went where, how many older ones were moved aside, any errors with their numbers, and offers Restart
+  (`ShutDwnStart`). Apple, File and Edit menus for desk accessories. The release's number is `RELEASE` in the
+  source; `tools/mkrelease.sh` stops when it is not the version being built.
+
+Tested in the solo testbed (QEMU, System 7.1), with the Apps disk on a FAT card image as the kernel mounts it on
+the Pi and the installer opened through the semihosting remote control (`aurora68.py --semihost ... open`):
+
+- **Copying, at 1024 x 768.** The startup disk had the November names (PiDisk, PiMach, PiBlue, PiNet, PiPing,
+  PiStatus, PiWiFi at its top), Aurora68 Sound and Native, and Aurora68 Agent running. All folders ticked: 7.8 MB
+  needed. 34 files copied and 11 older ones moved aside. The control panels were in Control Panels, the
+  extensions and Lagoon EtherTalk in Extensions, the programs in their folders with the Quake Read Me. After
+  Restart, the new Menu Extras put the Bluetooth, Wi-Fi and clock in the menu bar.
+- **Moving, at 512 x 342.** `aurora68-layout.py disk` put the folder and the installer at the top of that startup
+  disk. The window fit the screen and said "the files are moved, no room needed". The 11 extensions and control
+  panels were moved and the running ones moved aside; "Extensions (to install)" kept only its Read Me.
+
+The first run showed the window's introduction a line too long and the left column's longest name running into
+the right column; both were fixed before the release.
+
+The release's Apps disk grew with it: Aurora68 Quake (its folder with a Read Me: the id1 folder is the user's
+own), Aurora68 Browser (6.4 MB, built in `mac/browser`), Aurora68 Life in System, and the installer at the top.
+`tools/mkrelease.sh` sizes the image from the files: their size and a third more, at least 16 MB (4 MB until
+0.22).
 
 ## Tools
 - `tools/mac/rsrc.py`: resource fork writer (type list, reference lists, name list; 28-byte map header) and MacBinary II writer. `hcopy -m` understands MacBinary, so files land on HFS images with their resource forks.

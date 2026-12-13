@@ -9,7 +9,12 @@
 set -e
 cd "$(dirname "$0")/.."
 V=${1:?version, e.g. 0.1}
-OUT=dist/Aurora68-$V; rm -rf "$OUT" "$OUT.zip"; mkdir -p "$OUT/Mac" "$OUT/LICENSES"
+OUT=dist/Aurora68-$V
+# an earlier build of the same version is moved aside, not deleted (dist/old/)
+if [ -e "$OUT" ]; then mkdir -p dist/old; mv "$OUT" "dist/old/Aurora68-$V.$(date +%Y%m%d%H%M%S)"; fi
+rm -f "$OUT.zip"; mkdir -p "$OUT/Mac" "$OUT/LICENSES"
+# Aurora68 Installer names the release in its window: it must be this one (mac/installer/installer.c, RELEASE)
+grep -q "^#define RELEASE \"$V\"" mac/installer/installer.c || { echo "mac/installer/installer.c: RELEASE is not \"$V\""; exit 1; }
 
 echo "== kernel"
 [ -d psmac-build ] || cmake -S emu68 -B psmac-build -DCMAKE_TOOLCHAIN_FILE=emu68/toolchains/aarch64-linux-gnu-13.cmake \
@@ -23,6 +28,10 @@ cp psmac-build/Emu68.img.gz "$OUT/kernel8.img"
 
 echo "== Macintosh side"
 make -C mac > /dev/null
+# not in "all": Quake and Life (the ARM toolchain), the installer; the Browser in its own tree (its sources fetched
+# into mac/browser/deps and checked against their SHA-256 the first time)
+make -C mac quake life installer > /dev/null
+make -C mac/browser app > /dev/null
 cp mac/build/psmac.declrom "$OUT/aurora68.declrom"
 cp mac/build/psmac_wifi.declrom "$OUT/aurora68-wifionly.declrom"
 cp mac/build/psmac_wifi_video.declrom "$OUT/aurora68-wifi.declrom"       # screen + WiFi network, no wired Ethernet: the bench and Pis without Ethernet
@@ -40,12 +49,14 @@ else
   LAGOON_OPT=""; echo "Lagoon: not built ($LAGOON), left out"
 fi
 python3 tools/mac/aurora68-layout.py stage "$OUT/Mac" --build mac/build $LAGOON_OPT
-# an HFS disk image (4 MB) with the same folders on it, in the card's root: the kernel mounts it beside the
+# an HFS disk image with the same folders on it (4 MB until 0.22; 0.23's, with the Browser, Quake and the installer,
+# is sized from the files: their size and a third more, rounded up to a megabyte, at least 16 MB), in the card's root: the kernel mounts it beside the
 # user's own startup disk as the volume "Aurora68" (it has no System, and images named Aurora68* are taken
 # after the user's, psmac_card.c image_scan). Emulators and Disk Copy open it too. hfsutils keeps its
 # current volume in $HOME/.hcwd, shared by every hfsutils process of the user: a HOME of our own
 IMG="$OUT/Aurora68-Apps.img"
-dd if=/dev/zero of="$IMG" bs=1k count=4096 status=none
+KB=$(du -sk "$OUT/Mac" | cut -f1); KB=$(( (KB * 4 / 3 / 1024 + 1) * 1024 )); [ "$KB" -ge 16384 ] || KB=16384
+dd if=/dev/zero of="$IMG" bs=1k count=$KB status=none
 HFSHOME=$(mktemp -d)
 HOME=$HFSHOME hformat -l "Aurora68" "$IMG" > /dev/null
 HOME=$HFSHOME hcopy -t release/READ-ME-FIRST.txt ":Read Me"

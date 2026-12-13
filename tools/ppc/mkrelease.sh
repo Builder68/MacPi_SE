@@ -15,7 +15,9 @@ set -e
 cd "$(dirname "$0")/../.."
 V=${1:?version, e.g. 0.1}
 BUILD=${BUILD:-build/psmac}
-OUT=dist/AuroraPPC-$V; rm -rf "$OUT" "$OUT.zip"; mkdir -p "$OUT/LICENSES"
+OUT=dist/AuroraPPC-$V
+if [ -e "$OUT" ]; then mkdir -p dist/old; mv "$OUT" "dist/old/AuroraPPC-$V.$(date +%s)"; fi
+rm -f "$OUT.zip"; mkdir -p "$OUT/LICENSES"
 
 echo "== kernel"
 if [ ! -f "$BUILD/Emu68.img.gz" ]; then
