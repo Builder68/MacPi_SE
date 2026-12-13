@@ -8990,7 +8990,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    could overwrite the kernel or the JIT's code, a privileged instruction could change the core's state, and an
    endless loop stopped the Mac for good.
    - *The demo.* Aurora68 Native Demo sizes its picture to the main screen (up to 384 x 256, 3:2, a multiple of 32
-     wide; 304 x 202 on the SE's 512 x 342), shades the outside of the set in escape-time bands through a 4 x 4
+     wide; by the arithmetic 256 x 170 on the SE's 512 x 342, not tried), shades the outside of the set in escape-time bands through a 4 x 4
      ordered dither so that one-bit screens show the contours (`mandel.h`, still Q8.24 fixed point, so both
      processors give the same bits), and hands the ARM code one 32-byte job (`struct mandel_job`) in the Mac's
      memory. Click zooms two times at the point, Option-click zooms out; the steps grow with the zoom (64 + 40 per
