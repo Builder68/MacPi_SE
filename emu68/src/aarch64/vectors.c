@@ -2246,11 +2246,11 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
     cpu_id &= 3;
 
 #ifdef PSMAC
-    /* Aurora68: an exception in a Mac program's ARM code (psmac/psmac_native.c) ends that call, not the core */
+    /* Aurora68: a Mac program's ARM code (psmac/psmac_native.c) runs at EL0: its SVCs and its exceptions end there, never in the core's emulation */
     {
         extern volatile int psmac_native_depth;
-        extern int psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr);
-        if (unlikely(psmac_native_depth) && psmac_native_fault(vector, esr, far, elr))
+        extern int psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr, uint64_t *ctx);
+        if (unlikely(psmac_native_depth) && psmac_native_fault(vector, esr, far, elr, ctx))
             return;
     }
 #endif

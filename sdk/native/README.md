@@ -1,13 +1,18 @@
 # Native ARM code from the Mac (sdk/native)
 
 A classic Mac OS program on Aurora68 can hand work to the Pi's ARM core: its own C code, compiled for
-AArch64, called like a Toolbox routine. Aurora68 Native Demo (`mac/native/`) runs the same Mandelbrot code on
-both: in QEMU the ARM half is about seven times as fast as the 68k under the JIT, and the gap is larger on a
-real Pi, where the kernel's 68k emulation pays for every memory access a native loop does not.
+AArch64, called like a Toolbox routine. Aurora68 Native Demo (`mac/native/`) draws the same Mandelbrot set on
+both, zooms into it, takes a tour of seven places, and times each: in QEMU the ARM half is four to eight times
+as fast as the 68k under the JIT. QEMU emulates both, so those figures say little about a real Pi, where the
+gap should be larger: the kernel's 68k emulation pays for every memory access a native loop does not.
 
-This is stage 1: the ARM code runs **on core 0, the core that runs the 68k, and the 68k waits** for it. A call
-is synchronous, like a trap: nothing else on the Mac runs (no interrupts, no VBL tasks, no sound callbacks)
-until it returns. Keep calls short, a fraction of a second, or split long work into several calls.
+The ARM code runs **on core 0, the core that runs the 68k, and the 68k waits** for it. A call is synchronous,
+like a trap: nothing else on the Mac runs (no interrupts, no VBL tasks, no sound callbacks) until it returns.
+Keep calls short, a fraction of a second, or split long work into several calls. A call that runs longer than
+`mac.native.limit` (2 seconds unless cmdline.txt says otherwise; 0 for no limit) is stopped.
+
+It runs **unprivileged (EL0), in a space of its own**: whatever the code does, it cannot crash the Pi or the
+Mac's emulation. The worst a broken image can do is spoil the Mac memory it was given. See "Faults" below.
 
 | File | What |
 |---|---|
@@ -49,13 +54,18 @@ A68_MAIN(env, sel, a)                 /* env, the selector, the arguments a[0]..
   with THINK C. Use the `stdint.h` types in anything both sides read. `double` is the same on both (the 68881's
   64-bit format); `extended` and `long double` are not, and there is no library for `long double` on the ARM.
 - **What it may use:** its own code and data, a stack of 256 KB, the Mac's RAM through `a68_mac`, and `env`:
-  `env->log(fmt, ...)` writes a line to the Pi's log (printf's `%d %u %x %s %p %c`), `env->micros()` is a
-  microsecond clock. Floating point and NEON work. There is no libc, no `malloc` (use a buffer from the Mac),
-  and no constructors.
-- **Faults:** a bad pointer or an undefined instruction ends the call with `a68nErrFault` (-6) on the Mac and a
-  line in the Pi's log with the fault's address and its offset in the image; the Mac goes on and the image stays
-  loaded. The code runs with the kernel's privileges: a stray write into memory that *is* mapped (the kernel's
-  own, the Mac's) is not caught. Test on the testbed first.
+  `env->log(fmt, ...)` writes a line to the Pi's log (printf's `%d %i %u %x %X %o %s %p %c`, with widths and
+  `l`; at most 64 lines a call), `env->micros()` is a microsecond clock. Floating point and NEON work. There is
+  no libc, no `malloc` (use a buffer from the Mac), and no constructors.
+- **What it cannot reach:** the kernel's memory and code, the Mac's ROM for writing, the Mac's I/O (the VIAs,
+  SCSI, SCC, the screen of the board's own video: the 68k reaches those through the kernel's emulation, which
+  ARM code cannot use), privileged instructions, and code anywhere but its own image. It can write anywhere in
+  the Mac's RAM, as a 68k program can.
+- **Faults:** any of the above, a bad pointer, an undefined instruction, `__builtin_trap()`, WFI, running off
+  the stack (guard pages lie on both sides) ends the call with `a68nErrFault` (-6) on the Mac and a line in the
+  Pi's log saying what happened, the address, and where in the image; a call past the time limit ends with
+  `a68nErrTimeout` (-9). The Mac goes on and the image stays loaded. Aurora68 Native Demo's View > Crash Tests
+  runs seventeen ways of misbehaving and checks each.
 - **State:** static variables keep their values from one call to the next until the image is freed. The BSS
   is zeroed when the image is loaded.
 
@@ -104,7 +114,7 @@ if (A68NativeAvailable() && A68NativeLoad(invert_armc, sizeof invert_armc, &h) =
 again (from another program, or after a restart of the program) gives a handle to the copy already there, so
 pair every Load with a Free. `A68NativeCallv` takes six arguments and returns the full 64-bit result and the
 time the ARM code ran, measured by the kernel. Images stay on the Pi until freed or until the Pi restarts: a
-program that quits without `A68NativeFree` leaves its image behind (up to 64 images, 16 MB in all).
+program that quits without `A68NativeFree` leaves its image behind (up to 64 images, 4 MB in all).
 
 ## How it works
 
@@ -112,11 +122,15 @@ program that quits without `A68NativeFree` leaves its image behind (up to 64 ima
 (`PSMB_OFF_NATIVE`: $F905F000 in 32-bit mode, $0095F000 in 24-bit mode) out of the 68k's map, so a store to it
 traps to core 0. The Mac stores the address of a 64-byte parameter block there; the kernel reads the block,
 does the operation (load, call, free, info) and writes its answer back before the store completes. A load
-copies the image into the kernel's own memory at a 4 KB boundary (the Mac's RAM is never executable for the
-kernel), adds the load address to the words `mkblob.py` listed, and cleans the caches over it. A call saves every
-ARM register the kernel and the 68k's JIT keep values in (all of them, with the SIMD registers, FPCR and FPSR),
-switches to the image's own stack and calls `a68_main`; an exception in the image returns to the kernel through
-the same saved state. docs/08 item 192 has the details and what was tested.
+copies the image into the native arena (4 MB the kernel maps for EL0 at a fixed address, with the stack and a
+page of stubs) at a 4 KB boundary, adds the load address to the words `mkblob.py` listed, and cleans the caches
+over it. A call saves every ARM register the kernel and the 68k's JIT keep values in (all of them, with the SIMD
+registers, FPCR, FPSR, SP_EL0 and TPIDR_EL0) and enters `a68_main` at EL0 with an ERET. The `env` functions are
+stubs that make an SVC; the kernel checks every pointer they pass with the MMU's own address translation before
+reading it. The return address is a stub too, whose SVC brings the result back; any other exception ends the
+call. Code may only run in the arena (every other part of the page tables is marked not executable for EL0), so
+the watchdog on core 2 can stop any loop by marking the arena not executable as well. docs/08 items 192 and 193
+have the details and what was tested.
 
-Later stages, not done: calls that run on another core while the 68k goes on (core 1 or core 3, with a
+Later stages, not done yet: calls that run on another core while the 68k goes on (core 1 or core 3, with a
 completion the Mac can poll or wait on), and an ARM side that can call back into Mac routines.

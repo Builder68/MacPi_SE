@@ -1246,6 +1246,7 @@ void psmac_service_core(void)
             next_name = cnt_now() + cnt_frq() / 10;
         }
         { extern void psmac_crash_poll(void); psmac_crash_poll(); }     /* the System error dialog's record (psmac_crash.c) */
+        { extern void psmac_native_watch(void); psmac_native_watch(); }   /* stops a native ARM call past mac.native.limit (psmac_native.c) */
         if (psmac_exc_flag && !exc_dumped) {
             exc_dumped = 1;
             kprintf("[PSMAC] first unexpected 68k exception (vector %03x): PC trail follows\n", psmac_exc_flag & 0xfff);

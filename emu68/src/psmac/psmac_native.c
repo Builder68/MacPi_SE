@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  *
- * psmac_native.c - native ARM calls from the Macintosh, on core 0 (13 December 2026, docs/08 item 192).
+ * psmac_native.c - native ARM calls from the Macintosh, on core 0 (13 December 2026, docs/08 items 192 and 193).
  *
  * The interface is in psmac_native.h. How a call runs:
  *
@@ -9,16 +9,36 @@
  *      psmac_bus_write -> psmac_io_write, which hands it to psmac_native_access below. The 68k is stopped at that
  *      store until we return, which is what "the 68k waits" means: nothing else on core 0 runs meanwhile, and the
  *      exception has masked the interrupts.
- *   2. LOAD copies an ARM image out of the Mac's RAM into the kernel's own heap (Mac RAM is mapped for EL0, which
- *      makes it never executable at EL1), at a 4 KiB boundary so that the image's ADRP pairs stay right, applies its
- *      relocations, cleans the data cache and invalidates the instruction cache over it.
- *   3. CALL enters the image through a68n_enter: every general register, the whole SIMD/FP file, FPCR, FPSR, SP,
- *      ELR_EL1 and SPSR_EL1 are kept in a68n_saved (the kernel is built with x12-x29 and v19-v26 fixed for the JIT,
- *      registers the image's compiler treats as its own), the call gets a stack of its own and FPCR = 0, and the
- *      result comes back in x0.
- *   4. A synchronous exception while the image runs (a bad pointer, an undefined instruction, a BRK) reaches
- *      SYSHandler on the current-EL vector; psmac_native_fault turns it into a return to a68n_recover, which
- *      restores what a68n_enter kept and gives A68N_E_FAULT. The Mac goes on; the image stays loaded.
+ *   2. LOAD copies an ARM image out of the Mac's RAM into the arena (below), at a 4 KiB boundary so that the image's
+ *      ADRP pairs stay right, applies its relocations, cleans the data cache and invalidates the instruction cache.
+ *   3. CALL enters the image at EL0, the unprivileged level, through a68n_enter: every general register, the whole
+ *      SIMD/FP file, FPCR, FPSR, SP, SP_EL0, TPIDR_EL0, ELR_EL1 and SPSR_EL1 are kept in a68n_saved (the kernel is
+ *      built with x12-x29 and v19-v26 fixed for the JIT, registers the image's compiler treats as its own), the image
+ *      gets the arena's stack and FPCR = 0, and ERET starts it with the interrupts masked. Its return address is a
+ *      stub in the arena's environment page whose SVC brings the result back.
+ *   4. The environment's functions (log, micros, mac_ptr) are stubs too: an SVC each, served by psmac_native_fault
+ *      from SYSHandler, which checks every pointer the image hands over with AT S1E0R before the kernel reads it.
+ *   5. Any other exception from the image (a bad pointer, an undefined or privileged instruction, a BRK, WFI, the
+ *      stack's guard pages) ends the call with A68N_E_FAULT, and a line in the log says where; a call longer than
+ *      mac.native.limit (2 s unless set; 0 for no limit) is stopped by the watchdog on core 2 (psmac_native_watch)
+ *      and ends with A68N_E_TIMEOUT. The Mac goes on and the image stays loaded.
+ *
+ * The protection (item 193). Stage 1 (item 192) ran images at EL1, where a stray store could overwrite the kernel or
+ * the JIT's code and a loop never ended. At EL0 the image reaches only what its page tables give EL0:
+ *   - the arena, NATIVE_VA, an L1 slot of TTBR1's half of its own: the environment page (read-only, the stubs), the
+ *     256 KiB stack (not executable) between unmapped guard pages, and the images (4 MiB, readable, writable and
+ *     executable, so that images can still be one block of code and data);
+ *   - the 68k's own map (TTBR0, the Mac's RAM, ROM and the windows the 68k sees, as the 68k sees them: emulated I/O
+ *     pages are unmapped there, so ARM code cannot reach them and faults);
+ *   - nothing of the kernel: its pages are EL1-only. Pages EL0 may read but not write (the JIT's read-only alias,
+ *     the ROM) cannot be written.
+ * EL0 may execute only in the arena: every other L1 descriptor of both halves gets UXNTable (bit 60; UXN on a
+ *   block), checked again before each call because psmac_mmu.c and mmu.c may replace descriptors in between. This
+ *   is what lets the watchdog stop any loop: it sets UXNTable on the arena's own descriptor and broadcasts a TLB
+ *   invalidate, so core 0's next instruction fetch at EL0 faults. (UXN does not apply at EL1, so the JIT, which runs
+ *   at EL1, sees no difference; EL0 runs nothing else in this kernel.)
+ * SCTLR_EL1's UMA, nTWI and nTWE are cleared for the call, so that the image cannot unmask the interrupts or sleep
+ * in WFI/WFE where the watchdog's TLB invalidate would not wake it.
  *
  * Off with mac.native=off, in Classic Mode (an accelerator card of 1990 had no ARM beside it) and with mac.mmu=full
  * (the 68k's map then belongs to the guest and the window's page is not ours to leave out).
@@ -28,6 +48,8 @@
 #include <string.h>
 #include "support.h"
 #include "tlsf.h"
+#include "A64.h"
+#include "mmu.h"
 #include "psmac.h"
 #include "psmb.h"
 #include "psmac_native.h"
@@ -39,12 +61,37 @@ uint8_t *psmac_mac_span(uint32_t logical, uint32_t len);                        
 extern int psmac_mmu_full;
 
 #define NATIVE_IMAGES     64u                    /* images loaded at once */
-#define NATIVE_BYTES      (16u << 20)            /* their bytes together */
+#define NATIVE_BYTES      (4u << 20)             /* the arena's room for images */
 #define NATIVE_STACK      (256u << 10)           /* the stack an image runs on */
+#define NATIVE_PAGES      (NATIVE_BYTES >> 12)
 #define NATIVE_LONG_US    500000u                /* a call this long is logged: the Mac stood still for it */
+#define NATIVE_LIMIT_MS   2000u                  /* mac.native.limit's default */
+#define NATIVE_LOG_LINES  64u                    /* log lines one call may write */
+
+/* the arena: virtual layout (EL0 sees these addresses) and where each part is in the arena's memory */
+#define NATIVE_VA         0xffffffd000000000ull  /* L1 slot 320 of TTBR1's half: nothing else is mapped there */
+#define ARENA_ENV         0x000000u              /* the environment and the stubs: one page, EL0 read-only */
+#define ARENA_STACK       0x100000u              /* the stack; 0x1000-0xfffff and 0x140000-0x1fffff are unmapped */
+#define ARENA_IMAGES      0x200000u              /* the images */
+#define MEM_STACK         NATIVE_BYTES           /* in the arena's memory: images first (2 MiB aligned), stack, env */
+#define MEM_ENV           (NATIVE_BYTES + NATIVE_STACK)
+#define MEM_BYTES         (MEM_ENV + 4096u)
+#define STUB_EXIT         0x100u                 /* svc #0: the image's return address */
+#define STUB_LOG          0x108u                 /* svc #1; ret */
+#define STUB_MICROS       0x110u                 /* svc #2; ret */
+#define STUB_MAC_PTR      0x118u                 /* svc #3; ret */
+
+#define EL0_RWX   (MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED)
+#define EL0_RO    (MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED)
+#define HI_PXN    0x20u                          /* descriptor bit 53, as mmu_map's attr_high */
+#define HI_UXN    0x40u                          /* bit 54 */
+#define D_UXNTABLE (1ull << 60)
+#define D_UXN      (1ull << 54)
+#define KERNEL_ALIAS 0xffffff9000000000ull       /* all of the Pi's RAM, EL1 only (psmac_mbox.c and others) */
 
 struct native_image {
-    uint8_t *base;                               /* in the kernel's heap, 4 KiB aligned; 0: a free slot */
+    uint32_t off;                                /* in the arena's images, 4 KiB aligned */
+    uint32_t pages;                              /* 0: a free slot */
     uint32_t bytes;                              /* size + bss */
     uint32_t entry;
     uint32_t crc, size;                          /* to know the same image loaded again */
@@ -56,24 +103,37 @@ struct native_image {
 static struct native_image images[NATIVE_IMAGES];
 static uint32_t images_bytes;
 static int native_state = -1;                   /* -1 not decided yet, 0 off, 1 on */
+static uint32_t native_limit_ms = NATIVE_LIMIT_MS;
 static int32_t last_status;
 static uint16_t next_seq = 1;
 static uint32_t native_errors_logged;
 
-volatile int psmac_native_depth;                /* 1 while an image runs: SYSHandler asks psmac_native_fault */
+static uint8_t *arena;                          /* the arena's memory, through the kernel's own pointer (tlsf) */
+static uint32_t page_map[NATIVE_PAGES / 32];    /* the images' pages in use */
+static uint64_t *arena_l1;                      /* the arena's L1 descriptor (TTBR1's table) */
+
+volatile int psmac_native_depth;                /* 1 while an image runs, 2 it faulted, 3 it ran out of time */
 static uint64_t native_fault_esr, native_fault_far, native_fault_elr;
+static int native_fault_el0;
 static struct native_image *native_running;
+static uint32_t native_log_lines;
+static volatile uint64_t native_deadline;       /* psmac_boot_now_us() at which the watchdog stops the call; 0 none */
+static volatile int native_watch;               /* 0 idle, 1 the watchdog is stopping the call, 2 it has */
 
-/* what a68n_enter keeps: x0-x30, sp, q0-q31, fpcr, fpsr, elr_el1, spsr_el1 */
-uint64_t a68n_saved[32 + 64 + 4] __attribute__((aligned(16)));
-static uint8_t native_stack[NATIVE_STACK] __attribute__((aligned(16)));
+/* what a68n_enter keeps: x0-x30, sp, q0-q31, fpcr, fpsr, elr_el1, spsr_el1, sp_el0, tpidr_el0 */
+uint64_t a68n_saved[32 + 64 + 6] __attribute__((aligned(16)));
 
-uint64_t a68n_enter(uintptr_t entry, const struct a68n_env *env, uint32_t sel, const uint32_t *args, void *stack_top);
-extern char a68n_recover[];
+uint64_t a68n_enter(uintptr_t entry, uintptr_t env, uint32_t sel, const uint32_t *args, uintptr_t stack_top,
+                    uintptr_t exit_stub);
+extern char a68n_back[], a68n_recover[];
 
 /* The trampoline. a68n_saved: x0..x30 at 8*n, sp at 248, q0..q31 at 256 + 16*n, fpcr 768, fpsr 776, elr 784,
-   spsr 792. x16 and x17 are the only registers a caller in this kernel lets a function change without
-   restoring them (x4-x11 are callee-saved here, x12-x29 fixed), so they are the trampoline's scratch. */
+   spsr 792, sp_el0 800, tpidr_el0 808. x16 and x17 are the only registers a caller in this kernel lets a function
+   change without restoring them (x4-x11 are callee-saved here, x12-x29 fixed), so they are the trampoline's
+   scratch. a68n_enter(entry, env, sel, args, stack_top, exit_stub) ERETs to entry at EL0 (SPSR 0x3c0: EL0t, DAIF
+   masked) with x0 = env, w1 = sel, w2-w7 = args[0..5], x30 = exit_stub and every other register zero. The call
+   comes back to a68n_back from psmac_native_fault, at EL1 with x0 the result (the SVC of the exit stub), or to
+   a68n_recover after an exception. */
 __asm__(
 "       .text                                   \n"
 "       .balign 16                              \n"
@@ -123,18 +183,48 @@ __asm__(
 "       str     x17, [x16, #784]                \n"
 "       mrs     x17, spsr_el1                   \n"
 "       str     x17, [x16, #792]                \n"
+"       mrs     x17, sp_el0                     \n"
+"       str     x17, [x16, #800]                \n"
+"       mrs     x17, tpidr_el0                  \n"
+"       str     x17, [x16, #808]                \n"
 "       msr     fpcr, xzr                       \n"
 "       msr     fpsr, xzr                       \n"
-"       mov     sp, x4                          \n"
-"       mov     x17, x0                         \n"
+"       msr     sp_el0, x4                      \n"
+"       msr     elr_el1, x0                     \n"
+"       mov     x17, #0x3c0                     \n"
+"       msr     spsr_el1, x17                   \n"
+"       msr     tpidr_el0, xzr                  \n"
+"       mov     x30, x5                         \n"
 "       mov     x16, x3                         \n"
 "       mov     x0, x1                          \n"
 "       mov     w1, w2                          \n"
 "       ldp     w2, w3, [x16, #0]               \n"
 "       ldp     w4, w5, [x16, #8]               \n"
 "       ldp     w6, w7, [x16, #16]              \n"
+"       mov     x8, xzr                         \n"
+"       mov     x9, xzr                         \n"
+"       mov     x10, xzr                        \n"
+"       mov     x11, xzr                        \n"
+"       mov     x12, xzr                        \n"
+"       mov     x13, xzr                        \n"
+"       mov     x14, xzr                        \n"
+"       mov     x15, xzr                        \n"
+"       mov     x16, xzr                        \n"
+"       mov     x17, xzr                        \n"
+"       mov     x18, xzr                        \n"
+"       mov     x19, xzr                        \n"
+"       mov     x20, xzr                        \n"
+"       mov     x21, xzr                        \n"
+"       mov     x22, xzr                        \n"
+"       mov     x23, xzr                        \n"
+"       mov     x24, xzr                        \n"
+"       mov     x25, xzr                        \n"
+"       mov     x26, xzr                        \n"
+"       mov     x27, xzr                        \n"
+"       mov     x28, xzr                        \n"
 "       mov     x29, xzr                        \n"
-"       blr     x17                             \n"
+"       eret                                    \n"
+"       .globl a68n_back                        \n"
 "a68n_back:                                     \n"
 "       adrp    x16, a68n_saved                 \n"
 "       add     x16, x16, :lo12:a68n_saved      \n"
@@ -163,6 +253,11 @@ __asm__(
 "       msr     elr_el1, x17                    \n"
 "       ldr     x17, [x16, #792]                \n"
 "       msr     spsr_el1, x17                   \n"
+"       ldr     x17, [x16, #800]                \n"
+"       msr     sp_el0, x17                     \n"
+"       ldr     x17, [x16, #808]                \n"
+"       msr     tpidr_el0, x17                  \n"
+"       clrex                                   \n"
 "       ldr     x1, [x16, #8]                   \n"
 "       ldp     x2, x3, [x16, #16]              \n"
 "       ldp     x4, x5, [x16, #32]              \n"
@@ -199,9 +294,42 @@ static uint32_t crc32_bytes(const uint8_t *p, uint32_t n)
     return ~c;
 }
 
-static void *native_mac_ptr(uint32_t addr, uint32_t len)
+/* PAR_EL1 after the stage-1 translation of va for an EL0 read or write: bit 0 set if EL0 may not */
+static inline uint64_t el0_par(uint64_t va, int write)
 {
-    return psmac_mac_span(addr, len ? len : 1);
+    uint64_t par;
+    if (write)
+        __asm__ volatile("at s1e0w, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(va) : "memory");
+    else
+        __asm__ volatile("at s1e0r, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(va) : "memory");
+    return par;
+}
+
+/* 1 if EL0 may read (or write) all len bytes at va; device memory too only if device_ok */
+static int el0_range_ok(uint64_t va, uint64_t len, int write, int device_ok)
+{
+    if (!len) len = 1;
+    if (va + len < va) return 0;
+    for (uint64_t pg = va & ~0xfffull; pg < va + len; pg += 4096u) {
+        uint64_t par = el0_par(pg, write);
+        if (par & 1u) return 0;
+        if (!device_ok && ((par >> 56) & 0xf0u) == 0) return 0;     /* MAIR attribute 0x0X: device memory */
+    }
+    return 1;
+}
+
+static int el0_read8(uint64_t va, uint8_t *b)
+{
+    if (!el0_range_ok(va, 1, 0, 0)) return 0;
+    *b = *(volatile uint8_t *)(uintptr_t)va;
+    return 1;
+}
+
+static int el0_read64(uint64_t va, uint64_t *v)
+{
+    if ((va & 7u) || !el0_range_ok(va, 8, 0, 0)) return 0;
+    *v = *(volatile uint64_t *)(uintptr_t)va;
+    return 1;
 }
 
 static uint64_t native_micros(void)
@@ -209,22 +337,158 @@ static uint64_t native_micros(void)
     return psmac_boot_now_us();
 }
 
-static const struct a68n_env native_env = {
-    .version = 1,
-    .mac_ram = 0,                                /* filled in per call */
-    .log     = kprintf,
-    .micros  = native_micros,
-    .mac_ptr = native_mac_ptr,
-};
-static struct a68n_env call_env;
+/* env->mac_ptr(addr, len): the Mac's address as the image's pointer. EL0 sees the 68k's map, so the address is the
+   pointer, if EL0 may read every byte; in 24-bit mode a pointer with flags in its top byte is tried without them. */
+static uint64_t native_mac_ptr(uint32_t addr, uint32_t len)
+{
+    if (!len) len = 1;
+    if ((uint64_t)addr + len > 0x100000000ull) return 0;
+    if (el0_range_ok(addr, len, 0, 1)) return addr;
+    if (addr >> 24) {
+        int v1, v2;
+        uint32_t m = addr & 0x00ffffffu;
+        if (psmac_mmu_l2p(addr, &v1) == psmac_mmu_l2p(m, &v2) && v1 && v2 && el0_range_ok(m, len, 0, 1)) return m;
+    }
+    return 0;
+}
+
+/* env->log(fmt, ...): printf's formats, with every pointer checked; the variadic arguments are x1-x7 (ctx) and
+   then the image's stack, 8 bytes each (AAPCS64) */
+struct log_args { const uint64_t *ctx; uint64_t sp; unsigned n; int bad; };
+
+static uint64_t log_next(struct log_args *la)
+{
+    uint64_t v = 0;
+    if (la->n < 7) return la->ctx[1 + la->n++];
+    if (!el0_read64(la->sp + 8u * (la->n++ - 7u), &v)) la->bad = 1;
+    return v;
+}
+
+static void log_put(char *buf, unsigned *o, unsigned cap, char c)
+{
+    if (*o + 1 < cap) buf[(*o)++] = c;
+}
+
+static void log_num(char *buf, unsigned *o, unsigned cap, uint64_t v, unsigned base, int upper, int neg, int width,
+                    int zero, int left)
+{
+    char t[24];
+    int n = 0, len, pad;
+    const char *dig = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    do { t[n++] = dig[v % base]; v /= base; } while (v);
+    len = n + (neg ? 1 : 0);
+    pad = width > len ? width - len : 0;
+    if (!left && !zero) while (pad) { log_put(buf, o, cap, ' '); pad--; }
+    if (neg) log_put(buf, o, cap, '-');
+    if (!left && zero) while (pad) { log_put(buf, o, cap, '0'); pad--; }
+    while (n) log_put(buf, o, cap, t[--n]);
+    while (pad) { log_put(buf, o, cap, ' '); pad--; }
+}
+
+static void native_log(const uint64_t *ctx)
+{
+    char buf[256];
+    unsigned o = 0;
+    uint64_t fmt = ctx[0], sp;
+    struct log_args la = { ctx, 0, 0, 0 };
+    __asm__ volatile("mrs %0, sp_el0" : "=r"(sp));
+    la.sp = sp;
+
+    if (native_log_lines >= NATIVE_LOG_LINES) {
+        if (native_log_lines++ == NATIVE_LOG_LINES)
+            kprintf("[NATIVE] image %p: further log lines from this call left out\n", (void *)native_running);
+        return;
+    }
+    native_log_lines++;
+    for (unsigned i = 0; i < 1024; i++) {
+        uint8_t c;
+        if (!el0_read8(fmt + i, &c)) { kprintf("[NATIVE] env->log: the format is not readable at %p\n", (void *)fmt); return; }
+        if (!c) break;
+        if (c != '%') { log_put(buf, &o, sizeof(buf), (char)c); continue; }
+        int left = 0, zero = 0, width = 0, prec = -1, lng = 0;
+        for (;;) {
+            if (!el0_read8(fmt + ++i, &c)) c = 0;
+            if (c == '-') left = 1; else if (c == '0') zero = 1; else if (c == '+' || c == ' ' || c == '#') ; else break;
+        }
+        if (c == '*') { width = (int)(int32_t)log_next(&la); if (!el0_read8(fmt + ++i, &c)) c = 0; }
+        while (c >= '0' && c <= '9') { width = width * 10 + (c - '0'); if (!el0_read8(fmt + ++i, &c)) c = 0; }
+        if (c == '.') {
+            prec = 0;
+            if (!el0_read8(fmt + ++i, &c)) c = 0;
+            if (c == '*') { prec = (int)(int32_t)log_next(&la); if (!el0_read8(fmt + ++i, &c)) c = 0; }
+            while (c >= '0' && c <= '9') { prec = prec * 10 + (c - '0'); if (!el0_read8(fmt + ++i, &c)) c = 0; }
+        }
+        while (c == 'l' || c == 'h' || c == 'z' || c == 'j' || c == 't') {
+            if (c == 'l' || c == 'z' || c == 'j' || c == 't') lng = 1;
+            if (!el0_read8(fmt + ++i, &c)) c = 0;
+        }
+        if (width > 64) width = 64;
+        switch (c) {
+        case 'd': case 'i': {
+            uint64_t v = log_next(&la);
+            int64_t x = lng ? (int64_t)v : (int64_t)(int32_t)v;
+            log_num(buf, &o, sizeof(buf), x < 0 ? (uint64_t)-x : (uint64_t)x, 10, 0, x < 0, width, zero, left);
+            break;
+        }
+        case 'u': case 'x': case 'X': case 'o': {
+            uint64_t v = log_next(&la);
+            if (!lng) v = (uint32_t)v;
+            log_num(buf, &o, sizeof(buf), v, c == 'u' ? 10 : c == 'o' ? 8 : 16, c == 'X', 0, width, zero, left);
+            break;
+        }
+        case 'p':
+            log_put(buf, &o, sizeof(buf), '0'); log_put(buf, &o, sizeof(buf), 'x');
+            log_num(buf, &o, sizeof(buf), log_next(&la), 16, 0, 0, width, zero, left);
+            break;
+        case 'c':
+            log_put(buf, &o, sizeof(buf), (char)log_next(&la));
+            break;
+        case 's': {
+            uint64_t sv = log_next(&la);
+            unsigned k = 0, start = o;
+            uint8_t ch;
+            if (!sv) { const char *nl = "(null)"; while (*nl) log_put(buf, &o, sizeof(buf), *nl++); break; }
+            while ((prec < 0 || (int)k < prec) && k < 200 && el0_read8(sv + k, &ch) && ch) { log_put(buf, &o, sizeof(buf), (char)ch); k++; }
+            if ((prec < 0 || (int)k < prec) && k < 200 && !el0_read8(sv + k, &ch)) {
+                const char *bad = "(bad string)";
+                o = start;
+                while (*bad) log_put(buf, &o, sizeof(buf), *bad++);
+            }
+            break;
+        }
+        case '%':
+            log_put(buf, &o, sizeof(buf), '%');
+            break;
+        case 0:
+            i--;
+            break;
+        default:
+            log_put(buf, &o, sizeof(buf), '%'); log_put(buf, &o, sizeof(buf), (char)c);
+            break;
+        }
+        if (la.bad) { kprintf("[NATIVE] env->log: an argument on the image's stack is not readable\n"); return; }
+    }
+    buf[o] = 0;
+    kprintf("%s", buf);
+}
 
 int psmac_native_enabled(void)
 {
     if (native_state < 0) {
         const char *o = psmac_option("mac.native");
+        const char *l = psmac_option("mac.native.limit");
         native_state = !(o && o[0] == 'o' && o[1] == 'f') && !psmac_mmu_full;
-        kprintf("[NATIVE] native ARM calls from the Mac: %s\n",
-                native_state ? "on (core 0, the 68k waits)" : psmac_mmu_full ? "off (mac.mmu=full)" : "off (mac.native=off)");
+        if (l && l[0] >= '0' && l[0] <= '9') {
+            uint32_t v = 0;
+            while (*l >= '0' && *l <= '9' && v < 100000000u) v = v * 10u + (uint32_t)(*l++ - '0');
+            native_limit_ms = v;
+        }
+        if (native_state && native_limit_ms)
+            kprintf("[NATIVE] native ARM calls from the Mac: on (core 0 at EL0, the 68k waits; calls stopped after %u ms)\n",
+                    native_limit_ms);
+        else
+            kprintf("[NATIVE] native ARM calls from the Mac: %s\n", native_state ? "on (core 0 at EL0, the 68k waits; no time limit)"
+                    : psmac_mmu_full ? "off (mac.mmu=full)" : "off (mac.native=off)");
     }
     return native_state && !psmac_classic_on();
 }
@@ -232,8 +496,101 @@ int psmac_native_enabled(void)
 static struct native_image *image_of(uint32_t handle)
 {
     uint32_t i = (handle & 0xffu) - 1u;
-    if (i >= NATIVE_IMAGES || !images[i].base || images[i].seq != (uint16_t)(handle >> 8)) return NULL;
+    if (i >= NATIVE_IMAGES || !images[i].pages || images[i].seq != (uint16_t)(handle >> 8)) return NULL;
     return &images[i];
+}
+
+/* ---- the arena ---- */
+
+static inline uint64_t *l1_table(int upper)
+{
+    uint64_t ttbr;
+    if (upper) __asm__ volatile("mrs %0, TTBR1_EL1" : "=r"(ttbr));
+    else       __asm__ volatile("mrs %0, TTBR0_EL1" : "=r"(ttbr));
+    return (uint64_t *)(uintptr_t)(KERNEL_ALIAS + (ttbr & 0x0000fffffffff000ull));
+}
+
+static inline uint64_t no_exec_bit(uint64_t d)
+{
+    return (d & 3u) == 3u ? D_UXNTABLE : D_UXN;         /* a table descriptor, or a 1 GiB block */
+}
+
+/* EL0 may execute only in the arena: UXNTable (UXN on a block) on every other valid L1 descriptor of both halves.
+   Set once and left, as nothing but native calls runs at EL0; checked again before each call because psmac_mmu.c
+   swaps the 68k's descriptors and mmu.c may replace others. Core 0's TLB is invalidated only if one changed. */
+static void native_fence(void)
+{
+    int changed = 0;
+    for (int upper = 0; upper < 2; upper++) {
+        uint64_t *t = l1_table(upper);
+        for (int i = 0; i < 512; i++) {
+            uint64_t *e = &t[i];
+            uint64_t d = __atomic_load_n(e, __ATOMIC_RELAXED);
+            if (!(d & 1u) || e == arena_l1 || (d & no_exec_bit(d))) continue;
+            __atomic_fetch_or(e, no_exec_bit(d), __ATOMIC_RELAXED);
+            changed = 1;
+        }
+    }
+    if (changed)
+        __asm__ volatile("dsb ishst\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" ::: "memory");
+}
+
+static int arena_init(void)
+{
+    if (arena) return 1;
+    uint8_t *mem = tlsf_malloc_aligned(tlsf, MEM_BYTES, 2u << 20);
+    if (!mem) {
+        kprintf("[NATIVE] no room for the arena (%u KiB)\n", MEM_BYTES >> 10);
+        return 0;
+    }
+    memset(mem, 0, MEM_BYTES);
+    uintptr_t phys = mmu_virt2phys((uintptr_t)mem);
+    mmu_map(phys, NATIVE_VA + ARENA_IMAGES, NATIVE_BYTES, EL0_RWX, HI_PXN);
+    mmu_map(phys + MEM_STACK, NATIVE_VA + ARENA_STACK, NATIVE_STACK, EL0_RWX, HI_PXN | HI_UXN);
+    mmu_map(phys + MEM_ENV, NATIVE_VA + ARENA_ENV, 4096u, EL0_RO, HI_PXN);
+
+    /* the stubs: instructions are little-endian whatever the data's order */
+    uint32_t *stub = (uint32_t *)(mem + MEM_ENV + STUB_EXIT);
+    stub[0] = LE32(0xd4000001u);                 /* svc #0 */
+    stub[1] = LE32(0xd4200020u);                 /* brk #1: never reached */
+    stub[2] = LE32(0xd4000021u);                 /* svc #1 */
+    stub[3] = LE32(0xd65f03c0u);                 /* ret */
+    stub[4] = LE32(0xd4000041u);                 /* svc #2 */
+    stub[5] = LE32(0xd65f03c0u);
+    stub[6] = LE32(0xd4000061u);                 /* svc #3 */
+    stub[7] = LE32(0xd65f03c0u);
+    struct a68n_env *env = (struct a68n_env *)(mem + MEM_ENV);
+    env->version = 1;
+    env->log     = (void (*)(const char *, ...))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_LOG);
+    env->micros  = (uint64_t (*)(void))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_MICROS);
+    env->mac_ptr = (void *(*)(uint32_t, uint32_t))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_MAC_PTR);
+    arm_flush_cache((uintptr_t)(mem + MEM_ENV), 4096u);
+    __asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
+
+    arena_l1 = &l1_table(1)[(NATIVE_VA >> 30) & 511u];
+    arena = mem;
+    kprintf("[NATIVE] arena at %p (EL0): %u KiB for images, a %u KiB stack between guard pages\n",
+            (void *)NATIVE_VA, NATIVE_BYTES >> 10, NATIVE_STACK >> 10);
+    return 1;
+}
+
+/* the first run of n free pages, or -1 */
+static int pages_find(uint32_t n)
+{
+    uint32_t run = 0;
+    for (uint32_t i = 0; i < NATIVE_PAGES; i++) {
+        if (page_map[i >> 5] & (1u << (i & 31u))) { run = 0; continue; }
+        if (++run == n) return (int)(i + 1 - n);
+    }
+    return -1;
+}
+
+static void pages_mark(uint32_t first, uint32_t n, int used)
+{
+    for (uint32_t i = first; i < first + n; i++) {
+        if (used) page_map[i >> 5] |= 1u << (i & 31u);
+        else      page_map[i >> 5] &= ~(1u << (i & 31u));
+    }
 }
 
 /* ---- the operations ---- */
@@ -243,55 +600,57 @@ static int native_load(struct a68n_block *b)
     uint32_t addr = b->arg[0], len = b->arg[1];
     struct a68n_image h;
 
-    if (len < sizeof(h) || len > NATIVE_BYTES) return A68N_E_IMAGE;
+    if (len < sizeof(h) || len > NATIVE_BYTES + (1u << 20)) return A68N_E_IMAGE;
     if (psmac_mac_copy(addr, &h, sizeof(h), 0)) return A68N_E_ADDRESS;
     if (h.magic != A68N_IMAGE_MAGIC || h.version != 1 || h.header < sizeof(h) || h.header > len) return A68N_E_IMAGE;
     uint64_t need = (uint64_t)h.header + h.size + 4ull * h.relocs;
     if (need > len || h.entry >= h.size || (h.entry & 3u) || (uint64_t)h.size + h.bss > NATIVE_BYTES) return A68N_E_IMAGE;
+    if (!arena_init()) return A68N_E_MEMORY;
 
-    uint32_t bytes = h.size + h.bss;
-    uint8_t *tmp = tlsf_malloc_aligned(tlsf, (bytes + 4095u) & ~4095u, 4096);
-    if (!tmp) return A68N_E_MEMORY;
-    if (psmac_mac_copy(addr + h.header, tmp, h.size, 0)) { tlsf_free(tlsf, tmp); return A68N_E_ADDRESS; }
-    uint32_t crc = crc32_bytes(tmp, h.size);
-    if (h.crc && crc != h.crc) { tlsf_free(tlsf, tmp); return A68N_E_IMAGE; }
+    uint32_t bytes = h.size + h.bss, npages = (bytes + 4095u) >> 12;
+    int first = pages_find(npages);
+    uint32_t slot = NATIVE_IMAGES;
+    for (uint32_t i = 0; i < NATIVE_IMAGES; i++) if (!images[i].pages) { slot = i; break; }
+    if (first < 0 || slot == NATIVE_IMAGES) return A68N_E_MEMORY;
+    uint8_t *k = arena + ((uint32_t)first << 12);                    /* the kernel's view of the image */
+    uint64_t va = NATIVE_VA + ARENA_IMAGES + ((uint32_t)first << 12); /* the image's own */
+
+    if (psmac_mac_copy(addr + h.header, k, h.size, 0)) return A68N_E_ADDRESS;
+    uint32_t crc = crc32_bytes(k, h.size);
+    if (h.crc && crc != h.crc) return A68N_E_IMAGE;
 
     /* the same image again: one more user of the copy already here */
     for (uint32_t i = 0; i < NATIVE_IMAGES; i++) {
-        if (images[i].base && images[i].crc == crc && images[i].size == h.size && images[i].bytes == bytes
+        if (images[i].pages && images[i].crc == crc && images[i].size == h.size && images[i].bytes == bytes
             && images[i].entry == h.entry) {
-            tlsf_free(tlsf, tmp);
             images[i].users++;
             b->handle = ((uint32_t)images[i].seq << 8) | (i + 1u);
             return A68N_OK;
         }
     }
 
-    uint32_t slot = NATIVE_IMAGES;
-    for (uint32_t i = 0; i < NATIVE_IMAGES; i++) if (!images[i].base) { slot = i; break; }
-    if (slot == NATIVE_IMAGES || images_bytes + bytes > NATIVE_BYTES) { tlsf_free(tlsf, tmp); return A68N_E_MEMORY; }
-
     /* relocations: each names a 64-bit word in the image that holds an offset from its start */
     uint32_t roff = addr + h.header + h.size;
     for (uint32_t r = 0; r < h.relocs; r++) {
         uint32_t at;
-        if (psmac_mac_copy(roff + 4u * r, &at, 4, 0)) { tlsf_free(tlsf, tmp); return A68N_E_ADDRESS; }
-        if (h.size < 8u || (at & 7u) || at > h.size - 8u) { tlsf_free(tlsf, tmp); return A68N_E_IMAGE; }
-        uint64_t *w = (uint64_t *)(tmp + at);
-        *w += (uintptr_t)tmp;
+        if (psmac_mac_copy(roff + 4u * r, &at, 4, 0)) return A68N_E_ADDRESS;
+        if (h.size < 8u || (at & 7u) || at > h.size - 8u) return A68N_E_IMAGE;
+        uint64_t *w = (uint64_t *)(k + at);
+        *w += va;
     }
-    memset(tmp + h.size, 0, h.bss);
-    arm_flush_cache((uintptr_t)tmp, bytes);
-    arm_icache_invalidate((uintptr_t)tmp, bytes);
+    memset(k + h.size, 0, ((size_t)npages << 12) - h.size);
+    arm_flush_cache((uintptr_t)k, npages << 12);
+    __asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
 
     struct native_image *im = &images[slot];
-    im->base = tmp; im->bytes = bytes; im->entry = h.entry; im->crc = crc; im->size = h.size;
-    im->users = 1; im->calls = 0; im->faults = 0;
+    pages_mark((uint32_t)first, npages, 1);
+    im->off = (uint32_t)first << 12; im->pages = npages; im->bytes = bytes; im->entry = h.entry; im->crc = crc;
+    im->size = h.size; im->users = 1; im->calls = 0; im->faults = 0;
     im->seq = next_seq++; if (!next_seq) next_seq = 1;
-    images_bytes += bytes;
+    images_bytes += npages << 12;
     b->handle = ((uint32_t)im->seq << 8) | (slot + 1u);
-    kprintf("[NATIVE] image %08x loaded: %u bytes of code and data, %u of bss, %u relocations, at %p\n",
-            b->handle, h.size, h.bss, h.relocs, tmp);
+    kprintf("[NATIVE] image %08x loaded: %u bytes of code and data, %u of bss, %u relocations, at %p (EL0)\n",
+            b->handle, h.size, h.bss, h.relocs, (void *)va);
     return A68N_OK;
 }
 
@@ -300,11 +659,31 @@ static int native_free(struct a68n_block *b)
     struct native_image *im = image_of(b->handle);
     if (!im) return A68N_E_HANDLE;
     if (--im->users) return A68N_OK;
-    kprintf("[NATIVE] image %08x freed after %u calls\n", b->handle, im->calls);
-    images_bytes -= im->bytes;
-    tlsf_free(tlsf, im->base);
-    im->base = NULL;
+    kprintf("[NATIVE] image %08x freed after %u calls (%u stopped)\n", b->handle, im->calls, im->faults);
+    images_bytes -= im->pages << 12;
+    pages_mark(im->off >> 12, im->pages, 0);
+    im->pages = 0;
     return A68N_OK;
+}
+
+static const char *fault_kind(uint64_t esr, uint64_t far)
+{
+    switch ((uint32_t)(esr >> 26)) {
+    case 0x00: return "an undefined or privileged instruction";
+    case 0x01: return "WFI or WFE";
+    case 0x0e: return "an illegal execution state";
+    case 0x15: return "an SVC the kernel does not serve";
+    case 0x18: return "a system register EL0 may not use";
+    case 0x20: return "a jump outside its code (the arena)";
+    case 0x22: return "a misaligned PC";
+    case 0x24:
+        if (far >= NATIVE_VA && far < NATIVE_VA + ARENA_STACK) return "a stack overflow (the guard page below the stack)";
+        return "a bad data address";
+    case 0x26: return "a misaligned SP";
+    case 0x2c: return "a floating-point trap";
+    case 0x3c: return "a BRK";
+    default:   return "an exception";
+    }
 }
 
 static int native_call(struct a68n_block *b)
@@ -312,26 +691,70 @@ static int native_call(struct a68n_block *b)
     struct native_image *im = image_of(b->handle);
     if (!im) return A68N_E_HANDLE;
 
-    call_env = native_env;
-    call_env.mac_ram = psmac_ram_size();
+    uint64_t va = NATIVE_VA + ARENA_IMAGES + im->off;
+    ((struct a68n_env *)(arena + MEM_ENV))->mac_ram = psmac_ram_size();
     native_running = im;
+    native_log_lines = 0;
     im->calls++;
+    native_fence();
+
+    /* EL0 may not unmask interrupts (UMA), nor sleep in WFI/WFE (nTWI, nTWE) */
+    uint64_t sctlr, sctlr_call;
+    __asm__ volatile("mrs %0, SCTLR_EL1" : "=r"(sctlr));
+    sctlr_call = sctlr & ~((1ull << 9) | (1ull << 16) | (1ull << 18));
+    if (sctlr_call != sctlr) __asm__ volatile("msr SCTLR_EL1, %0\n\tisb" :: "r"(sctlr_call));
 
     uint64_t t0 = psmac_boot_now_us();
     psmac_native_depth = 1;
-    uint64_t r = a68n_enter((uintptr_t)im->base + im->entry, &call_env, b->sel, b->arg, native_stack + NATIVE_STACK);
-    int faulted = psmac_native_depth == 2;
+    __atomic_store_n(&native_deadline, native_limit_ms ? t0 + (uint64_t)native_limit_ms * 1000u : 0, __ATOMIC_RELEASE);
+    uint64_t r = a68n_enter(va + im->entry, NATIVE_VA + ARENA_ENV, b->sel, b->arg, NATIVE_VA + ARENA_STACK + NATIVE_STACK,
+                            NATIVE_VA + ARENA_ENV + STUB_EXIT);
+    __atomic_store_n(&native_deadline, 0, __ATOMIC_RELEASE);
+    int how = psmac_native_depth;
     psmac_native_depth = 0;
     uint64_t us = psmac_boot_now_us() - t0;
 
+    if (sctlr_call != sctlr) __asm__ volatile("msr SCTLR_EL1, %0\n\tisb" :: "r"(sctlr));
+    /* the watchdog may be stopping this call right now: wait for it, then make the arena executable again */
+    while (__atomic_load_n(&native_watch, __ATOMIC_ACQUIRE) == 1)
+        ;
+    if (__atomic_load_n(&native_watch, __ATOMIC_ACQUIRE) == 2) {
+        __atomic_fetch_and(arena_l1, ~(D_UXNTABLE | D_UXN), __ATOMIC_RELAXED);
+        __asm__ volatile("dsb ishst\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" ::: "memory");
+        __atomic_store_n(&native_watch, 0, __ATOMIC_RELEASE);
+    }
+
     b->time_us = us > 0xffffffffull ? 0xffffffffu : (uint32_t)us;
-    if (faulted) {
+    if (how >= 2) {
         im->faults++;
-        kprintf("[NATIVE] image %08x selector %u stopped with an exception: ESR=%08x FAR=%p at image+%x; "
-                "the Mac goes on\n", b->handle, b->sel, (uint32_t)native_fault_esr, (void *)native_fault_far,
-                (uint32_t)(native_fault_elr - (uintptr_t)im->base));
-        b->result_hi = 0xffffffffu; b->result_lo = (uint32_t)A68N_E_FAULT;
-        return A68N_E_FAULT;
+        uint64_t at = native_fault_elr;
+        uint32_t ec = (uint32_t)(native_fault_esr >> 26);
+        char where[48], far[48];
+        unsigned wo = 0, fo = 0;
+        const char *w = "at image+";
+        if (at >= va && at < va + (im->pages << 12)) at -= va;
+        else if (at >= NATIVE_VA + ARENA_ENV && at < NATIVE_VA + ARENA_ENV + 4096u) w = "in an env-> call", at = 0;
+        else w = "at 0x";
+        while (*w) log_put(where, &wo, sizeof(where), *w++);
+        if (at || where[wo - 1] == '+' || where[wo - 1] == 'x') log_num(where, &wo, sizeof(where), at, 16, 0, 0, 0, 0, 0);
+        where[wo] = 0;
+        if (ec == 0x20 || ec == 0x21 || ec == 0x22 || ec == 0x24 || ec == 0x25) {
+            const char *f = " at address 0x";
+            while (*f) log_put(far, &fo, sizeof(far), *f++);
+            log_num(far, &fo, sizeof(far), native_fault_far, 16, 0, 0, 0, 0, 0);
+        }
+        far[fo] = 0;
+        if (how == 3)
+            kprintf("[NATIVE] image %08x selector %u stopped after %u ms (mac.native.limit=%u) %s; the Mac goes on\n",
+                    b->handle, b->sel, (uint32_t)(us / 1000u), native_limit_ms, where);
+        else
+            kprintf("[NATIVE] image %08x selector %u stopped: %s%s (ESR %08x), %s%s; the Mac goes on\n",
+                    b->handle, b->sel, native_fault_el0 ? fault_kind(native_fault_esr, native_fault_far)
+                    : "an exception in the kernel's service", far, (uint32_t)native_fault_esr, where,
+                    native_fault_el0 ? "" : " (EL1)");
+        b->result_hi = 0xffffffffu;
+        b->result_lo = (uint32_t)(how == 3 ? A68N_E_TIMEOUT : A68N_E_FAULT);
+        return how == 3 ? A68N_E_TIMEOUT : A68N_E_FAULT;
     }
     if (us >= NATIVE_LONG_US)
         kprintf("[NATIVE] image %08x selector %u ran %u ms; the Mac stood still for it\n", b->handle, b->sel,
@@ -343,20 +766,59 @@ static int native_call(struct a68n_block *b)
 static int native_info(struct a68n_block *b)
 {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < NATIVE_IMAGES; i++) if (images[i].base) n++;
+    for (uint32_t i = 0; i < NATIVE_IMAGES; i++) if (images[i].pages) n++;
     b->arg[0] = A68N_VERSION; b->arg[1] = n; b->arg[2] = images_bytes;
     b->result_hi = 0; b->result_lo = psmac_native_enabled() ? A68N_INFO_ON : 0;
     return A68N_OK;
 }
 
-/* SYSHandler, on a synchronous exception at EL1 while an image runs: back to a68n_enter's caller */
-int psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr)
+static void native_to(void *label)
 {
-    if (psmac_native_depth != 1 || (vector & 0x780u) != 0x200u) return 0;
-    native_fault_esr = esr; native_fault_far = far; native_fault_elr = elr;
-    psmac_native_depth = 2;
-    __asm__ volatile("msr ELR_EL1, %0" :: "r"((uintptr_t)a68n_recover));
+    __asm__ volatile("msr ELR_EL1, %0\n\tmsr SPSR_EL1, %1" :: "r"(label), "r"((uint64_t)0x3c5));   /* EL1h, DAIF masked */
+}
+
+/* SYSHandler, while an image runs: its SVCs (the exit and the environment's services) and every exception it
+   causes, or the kernel causes while serving it. 1 if taken. */
+int psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr, uint64_t *ctx)
+{
+    uint32_t v = (uint32_t)vector & 0x780u;
+    if (psmac_native_depth != 1 || (v != 0x200u && v != 0x400u && v != 0x480u && v != 0x500u && v != 0x580u))
+        return 0;
+    uint64_t d = __atomic_load_n(&native_deadline, __ATOMIC_ACQUIRE);
+    int late = __atomic_load_n(&native_watch, __ATOMIC_ACQUIRE) == 2 || (d && psmac_boot_now_us() >= d);
+
+    if (v == 0x400u && (esr >> 26) == 0x15u && !late) {
+        switch (esr & 0xffffu) {
+        case 0: native_to(a68n_back); return 1;                 /* the image returned: x0 (ctx[0]) is the result */
+        case 1: native_log(ctx); return 1;
+        case 2: ctx[0] = native_micros(); return 1;
+        case 3: ctx[0] = native_mac_ptr((uint32_t)ctx[0], (uint32_t)ctx[1]); return 1;
+        default: break;
+        }
+    }
+    native_fault_esr = esr; native_fault_far = far; native_fault_elr = elr; native_fault_el0 = v != 0x200u;
+    psmac_native_depth = late ? 3 : 2;
+    native_to(a68n_recover);
     return 1;
+}
+
+/* core 2's service loop (psmac_bus.c), every turn: stop a call that has run past mac.native.limit by making the
+   arena not executable at EL0 (UXNTable on its L1 descriptor, TLBs invalidated on every core); core 0's next
+   instruction fetch in the image faults, psmac_native_fault sees the time and native_call puts the bit back */
+void psmac_native_watch(void)
+{
+    uint64_t d = __atomic_load_n(&native_deadline, __ATOMIC_ACQUIRE);
+    if (!d || !arena_l1 || __atomic_load_n(&native_watch, __ATOMIC_RELAXED) || psmac_boot_now_us() < d) return;
+    int idle = 0;
+    if (!__atomic_compare_exchange_n(&native_watch, &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&native_deadline, __ATOMIC_ACQUIRE) != d) {     /* that call ended meanwhile */
+        __atomic_store_n(&native_watch, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    uint64_t e = __atomic_load_n(arena_l1, __ATOMIC_RELAXED);
+    __atomic_fetch_or(arena_l1, no_exec_bit(e), __ATOMIC_RELAXED);
+    __asm__ volatile("dsb ishst\n\ttlbi vmalle1is\n\tdsb ish\n\tisb" ::: "memory");
+    __atomic_store_n(&native_watch, 2, __ATOMIC_RELEASE);
 }
 
 /* the native page's registers; 1 if the access was ours */
@@ -391,8 +853,8 @@ int psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint3
     }
     b.status = (int16_t)st;
     last_status = st;
-    if (st != A68N_OK && native_errors_logged < 32) {          /* for the program's author: the Mac sees only the number */
-        native_errors_logged++;
+    if (st != A68N_OK && st != A68N_E_FAULT && st != A68N_E_TIMEOUT && native_errors_logged < 32) {
+        native_errors_logged++;     /* for the program's author: the Mac sees only the number (faults have their own line) */
         kprintf("[NATIVE] operation %u (handle %08x selector %u) from the block at %08x: status %d\n", b.op, b.handle,
                 b.sel, data, st);
     }

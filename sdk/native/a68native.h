@@ -35,6 +35,7 @@ enum {
     a68nErrFault    = -6,   /* the ARM code stopped with an exception (a bad pointer...): the Pi's log says where */
     a68nErrOff      = -7,   /* native calls are off: Classic Mode, mac.native=off or mac.mmu=full */
     a68nErrAddress  = -8,   /* the image is not in RAM */
+    a68nErrTimeout  = -9,   /* the ARM code ran longer than the kernel allows (mac.native.limit, 2 s) and was stopped */
     a68nErrNone     = -99   /* no Aurora68 Native here */
 };
 

@@ -24,7 +24,7 @@
 #define A68N_REG_STATUS   0x0Cu     /* R32: the last operation's status (signed) */
 
 #define A68N_MAGIC        0x4136384Eu   /* 'A68N': a parameter block's first long, and the ID register */
-#define A68N_VERSION      1u
+#define A68N_VERSION      2u        /* 2: images run at EL0, A68N_E_TIMEOUT (item 193) */
 
 /* operations (struct a68n_block.op) */
 #define A68N_OP_INFO      0u        /* arg[0..2] <- version, images loaded, bytes of images; result <- flags (A68N_INFO_*) */
@@ -44,6 +44,7 @@
 #define A68N_E_FAULT      -6        /* the ARM code stopped with an exception (a bad address, mostly): see the Pi's log */
 #define A68N_E_OFF        -7        /* native calls are off: Classic Mode, mac.native=off or mac.mmu=full */
 #define A68N_E_ADDRESS    -8        /* the image is not in RAM */
+#define A68N_E_TIMEOUT    -9        /* the ARM code ran longer than mac.native.limit (2 s unless set) and was stopped */
 
 /* the parameter block, 64 bytes, anywhere in the Mac's RAM */
 struct a68n_block {
@@ -87,5 +88,7 @@ struct a68n_env {
 /* the kernel side (psmac_native.c) */
 int  psmac_native_enabled(void);
 int  psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint32_t *val);
+int  psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr, uint64_t *ctx);
+void psmac_native_watch(void);
 
 #endif

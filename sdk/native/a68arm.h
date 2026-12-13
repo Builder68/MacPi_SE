@@ -17,9 +17,10 @@
  *     }
  *
  * Compile for big-endian AArch64 (the Pi runs big-endian, as the 68k: Mac data needs no byte swapping) and pack
- * the result with mkblob.py; the README has the commands. The code runs at the kernel's own privilege: keep to
- * memory the kernel hands out (a68_mac) and the image's own; a bad pointer ends the call with a68nErrFault on
- * the Mac and a line in the Pi's log, and nothing worse is promised. No libc: a68arm_rt.c has memcpy, memset,
+ * the result with mkblob.py; the README has the commands. The code runs unprivileged (EL0) in a space of its own:
+ * its image, a 256 KiB stack, and the Mac's RAM (a68_mac). A bad pointer, an undefined or privileged instruction
+ * or running off the stack ends the call with a68nErrFault on the Mac and a line in the Pi's log; a call longer
+ * than mac.native.limit (2 s) ends with a68nErrTimeout. Neither harms the Pi or the Mac. No libc: a68arm_rt.c has memcpy, memset,
  * memmove and memcmp; floating point (double, float) and NEON work; long double does not (no library).
  * Sizes differ from the Mac's: Mac "long" is uint32_t here, Mac "int" is 16 or 32 bits depending on the Mac
  * compiler. Use the stdint types in anything both sides read.
@@ -37,7 +38,7 @@
 typedef struct A68Env {
     uint32_t version;                                   /* 1 */
     uint32_t mac_ram;                                   /* bytes of the Mac's RAM */
-    void     (*log)(const char *fmt, ...);              /* a line to the Pi's log; printf's %d %u %x %s %p %c */
+    void     (*log)(const char *fmt, ...);              /* a line to the Pi's log; printf's %d %u %x %s %p %c (64 a call) */
     uint64_t (*micros)(void);                           /* microseconds since the Pi started */
     void    *(*mac_ptr)(uint32_t addr, uint32_t len);   /* see a68_mac */
 } A68Env;
