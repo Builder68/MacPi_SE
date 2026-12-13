@@ -798,7 +798,7 @@ $(B)/piscrn.elf: $(B)/ps/entry.o $(B)/ps/toolbox_glue.o $(B)/ps/piscrn.o $(B)/ps
 $(B)/Aurora68-ScreenSetup.bin: $(B)/piscrn.elf ../tools/mac/elf2init.py ../tools/mac/macelf.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2init.py $< --name "Aurora68 Screen Setup" --creator PISR --icons setup -o $@
 
-# ---- Aurora68 Status 2.0: the Pi's temperature, clock and speed as gauges, an application in C (mac/pistatus;
+# ---- Aurora68 Status 2.1: the Pi's temperature, clock and speed as gauges, an application in C (mac/pistatus;
 # until 23 November 2026 the text window of pistatus.s). Its Toolbox list is c/traps.txt and pistatus/traps.txt,
 # its glue in build/st/; model.c is also built for the host by `make check` (tools/pistatus_test.c) ----
 ST_CFLAGS = $(subst -I$(B),-I$(B)/st,$(CFLAGS)) -Ipistatus

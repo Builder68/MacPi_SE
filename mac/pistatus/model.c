@@ -50,6 +50,8 @@ int st_parse(const unsigned char *pg, struct st_now *n)
 	NEW(vc_shown, O_VC_SHOWN); NEW(vc_dropped, O_VC_DROPPED);
 	NEW(snd_out, O_SND_OUT); NEW(snd_playing, O_SND_PLAYING); NEW(snd_underruns, O_SND_UNDERRUNS);
 	NEW(str_state, O_STR_STATE); NEW(str_load, O_STR_LOAD); NEW(str_underruns, O_STR_UNDERRUNS);
+	/* 13 December 2026, in what was reserved: a kernel from before left them 0 (nat_state 0: not said) */
+	NEW(nat_state, O_NAT_STATE); NEW(nat_load, O_NAT_LOAD); NEW(nat_calls, O_NAT_CALLS);
 #undef NEW
 	n->ok = 1;
 	return 1;
@@ -71,12 +73,18 @@ void st_update(struct st_model *m, const struct st_now *n)
 			m->rx_bps[i] = dr < 4000000U ? dr * 1000U / dt : dr / dt * 1000U;
 			m->tx_bps[i] = dx < 4000000U ? dx * 1000U / dt : dx / dt * 1000U;
 		}
+		if (n->nat_state && n->nat_state != ST_UNKNOWN) {
+			u32 dc = n->nat_calls - m->prev_calls;
+			m->nat_cps = dc < 4000000U ? (dc * 1000U + dt / 2) / dt : dc / dt * 1000U;
+		} else m->nat_cps = ST_UNKNOWN;
 	} else if (!m->have_prev || n->uptime_ms < m->prev_up) {
 		for (i = 0; i < 2; i++) m->rx_bps[i] = m->tx_bps[i] = ST_UNKNOWN;
+		m->nat_cps = ST_UNKNOWN;
 		if (m->have_prev) { m->hist_n = 0; m->hist_head = 0; m->mips_peak = 0; }   /* the Pi restarted */
 	}
 	m->prev_up = n->uptime_ms;
 	for (i = 0; i < 2; i++) { m->prev_rx[i] = n->net[i].rx_bytes; m->prev_tx[i] = n->net[i].tx_bytes; }
+	m->prev_calls = n->nat_calls;
 	m->have_prev = 1;
 	if (n->insn_rate != ST_UNKNOWN && n->insn_rate > m->mips_peak) m->mips_peak = n->insn_rate;
 	/* the history: one point every HIST_EVERY seconds of the Pi's uptime */

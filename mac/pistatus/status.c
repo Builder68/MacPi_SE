@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-/* mac/pistatus/status.c - "Aurora68 Status" 2.0: the Pi's temperature, clock and speed as gauges. MPL-2.0.
+/* mac/pistatus/status.c - "Aurora68 Status" 2.1: the Pi's temperature, clock and speed as gauges. MPL-2.0.
  *
  * Backstory. Aurora68 Status 1 (mac/pistatus.s until 23 November 2026, PiStatus before 21 November) was a
  * text window: the status page's build string, uptime, the cores' loads, the temperature, the JIT's
@@ -13,7 +13,9 @@
  * window + 0x50000:
  *   - three dials in the style of the 1984-92 Mac (a round face, a sweep of 240 degrees, a needle): the
  *     SoC temperature (30-90 C, the band past 60 C marked, past 80 C, where a Pi 3 caps its clock,
- *     heavier), the ARM clock against its nominal one, and the 68k's speed in MIPS;
+ *     heavier), the ARM clock against its nominal one, and the 68k's speed in MIPS; since 2.1 (13 December
+ *     2026) a fourth, "Native ARM": the share of the last second core 0 spent in the Mac's own ARM code
+ *     (Aurora68 Native calls: Quake, the Browser, the SDK's programs), while the 68k waited for it;
  *   - the firmware's power and heat state as lights, now and since boot: under-voltage, frequency
  *     capped, throttled, soft temperature limit;
  *   - strip charts of the temperature, the clock and the MIPS over the last minutes (a point every two
@@ -182,7 +184,7 @@ enum { V_NORMAL = 1, V_COMPACT, V_REDRAW = 4 };
 #define MAX_H     720
 
 /* the normal view's parts, from the window's size (layout) */
-static Rect r_dial[3], r_lights, r_chart[3], r_plot[3], r_cores, r_lines;
+static Rect r_dial[4], r_lights, r_chart[3], r_plot[3], r_cores, r_lines;
 static int lines_y;
 static void layout(void)
 {
@@ -190,8 +192,8 @@ static void layout(void)
 	int w = p->right - p->left, h = p->bottom - p->top;
 	if (w < NORMAL_W) w = NORMAL_W;
 	if (h < NORMAL_H) h = NORMAL_H;
-	for (int i = 0; i < 3; i++) set_rect(&r_dial[i], 6 + 94 * i, 2, 6 + 94 * i + 90, 104);
-	set_rect(&r_lights, 292, 2, w - 6, 104);
+	for (int i = 0; i < 4; i++) set_rect(&r_dial[i], 6 + 88 * i, 2, 6 + 88 * i + 88, 104);
+	set_rect(&r_lights, 6 + 88 * 4 + 6, 2, w - 6, 104);
 	int extra = h - NORMAL_H, ch = 60 + extra / 2;
 	int cw = (w - 12 - 12) / 3;
 	for (int i = 0; i < 3; i++) {
@@ -206,7 +208,15 @@ static void layout(void)
 
 /* ---- the dials ---- */
 struct dial { const char *title; u32 v, lo, hi, mark1, mark2, nominal; char text[32]; int angle, drawn; };
-static struct dial D[3] = { { .title = "Temperature" }, { .title = "ARM clock" }, { .title = "68k speed" } };
+static struct dial D[4] = { { .title = "Temperature" }, { .title = "ARM clock" }, { .title = "68k speed" }, { .title = "Native ARM" } };
+/* the Native ARM dial's text: core 0's share, "off" (the Accelerator panel, Classic Mode, cmdline.txt), or not measured
+   (a kernel from before 13 December 2026 leaves the field 0) */
+static char *fmt_native(char *b, const struct st_now *n)
+{
+	b[0] = 0;
+	if (n->nat_state == NAT_ON) return fmt_pct(b, n->nat_load);
+	return cat(b, !n->nat_state || n->nat_state == ST_UNKNOWN ? "not measured" : "off");
+}
 static void needle(int cx, int cy, int r, int angle, int thick)
 {
 	int dx = isin(angle) * r / 16384, dy = -icos(angle) * r / 16384;
@@ -257,7 +267,7 @@ static void draw_dial(int i)
 	FrameOval(&face);
 	/* the needle, or none when not measured */
 	if (d->v != ST_UNKNOWN) {
-		ink(i == 0 ? C_RED : i == 1 ? C_BLUE : C_VIOLET);
+		ink(i == 0 ? C_RED : i == 1 ? C_BLUE : i == 2 ? C_VIOLET : C_TEAL);
 		needle(cx, cy, r - 8, d->angle, 2);
 		ink_black();
 	}
@@ -274,8 +284,8 @@ static void draw_dial(int i)
 static void dials_update(int force)
 {
 	const struct st_now *n = &M.now;
-	struct dial nd[3];
-	for (int i = 0; i < 3; i++) nd[i] = D[i];
+	struct dial nd[4];
+	for (int i = 0; i < 4; i++) nd[i] = D[i];
 	nd[0].v = n->temp_mc; nd[0].lo = 30000; nd[0].hi = 90000; nd[0].mark1 = 60000; nd[0].mark2 = 80000; nd[0].nominal = ST_UNKNOWN;
 	fmt_temp(nd[0].text, n->temp_mc);
 	u32 clk = n->arm_meas_hz != ST_UNKNOWN ? n->arm_meas_hz : n->arm_hz;
@@ -287,7 +297,10 @@ static void dials_update(int force)
 	nd[2].v = n->insn_rate; nd[2].lo = 0; nd[2].hi = mips_scale(M.mips_peak) * 1000000U;
 	nd[2].mark1 = nd[2].mark2 = nd[2].nominal = ST_UNKNOWN;
 	fmt_mips(nd[2].text, n->insn_rate);
-	for (int i = 0; i < 3; i++) {
+	nd[3].v = n->nat_state == NAT_ON ? n->nat_load : ST_UNKNOWN; nd[3].lo = 0; nd[3].hi = 10000;
+	nd[3].mark1 = nd[3].mark2 = nd[3].nominal = ST_UNKNOWN;
+	fmt_native(nd[3].text, n);
+	for (int i = 0; i < 4; i++) {
 		nd[i].angle = dial_angle(nd[i].v, nd[i].lo, nd[i].hi);
 		int same = D[i].drawn && nd[i].angle == D[i].angle && nd[i].hi == D[i].hi && nd[i].nominal == D[i].nominal &&
 		           (nd[i].v == ST_UNKNOWN) == (D[i].v == ST_UNKNOWN) && !memcmp(nd[i].text, D[i].text, sizeof D[i].text);
@@ -310,33 +323,38 @@ static void light(int x, int y, int on, int past)
 	else EraseOval(&r);
 	FrameOval(&r);
 }
+/* the column beside the dials is 116 pixels wide since 2.1: shorter names, the lights at its right, the verdict on two lines */
+static const char *const light_short[4] = { "Under-voltage", "Freq. capped", "Throttled", "Soft temp. limit" };
 static void draw_lights(void)
 {
 	Rect b = r_lights;
 	u32 t = M.now.throttled;
-	int x = b.left;
+	int x = b.left, xl = b.right - 34;         /* the two columns of lights: now, earlier */
 	EraseRect(&b);
 	font(1);
 	text_at(x, b.top + 10, "Power and heat");
 	font(0);
-	text_centre(x + 133, b.top + 24, "now");
-	text_centre(x + 166, b.top + 24, "since boot");
+	if (M.now.flags & STF_SIMULATED) { ink(C_DIM); text_at(x, b.top + 23, "simulated"); ink_black(); }
+	text_centre(xl + 5, b.top + 23, "now");
+	text_right(b.right, b.top + 23, "before");
 	for (int i = 0; i < 4; i++) {
-		int y = b.top + 30 + 14 * i;
+		int y = b.top + 28 + 14 * i;
 		if (t == ST_UNKNOWN) ink(C_DIM);
-		text_at(x, y + 9, light_names[i]);
+		text_at(x, y + 9, light_short[i]);
 		ink_black();
-		light(x + 128, y, t != ST_UNKNOWN && TH_NOW(t, i), 0);
-		light(x + 161, y, 0, t != ST_UNKNOWN && TH_PAST(t, i));
+		light(xl, y, t != ST_UNKNOWN && TH_NOW(t, i), 0);
+		light(xl + 20, y, 0, t != ST_UNKNOWN && TH_PAST(t, i));
 	}
-	const char *say;
-	if (t == ST_UNKNOWN) say = "The firmware does not report it.";
-	else if (t & 0xF) say = TH_NOW(t, 0) ? "Under-voltage: check the power." : "Slowed down by the firmware.";
-	else if (t & 0xF0000) say = "Normal now; slowed down earlier.";
-	else say = "Normal: full speed.";
+	const char *say1, *say2 = "";
+	if (t == ST_UNKNOWN) say1 = "Not reported by", say2 = "the firmware.";
+	else if (t & 0xF) {
+		if (TH_NOW(t, 0)) say1 = "Under-voltage:", say2 = "check the power.";
+		else say1 = "Slowed down by", say2 = "the firmware.";
+	} else if (t & 0xF0000) say1 = "Normal now; slowed", say2 = "down before.";
+	else say1 = "Normal: full speed.";
 	font(1);
-	text_at(x, b.top + 98, say);
-	if (M.now.flags & STF_SIMULATED) { font(0); ink(C_DIM); text_right(b.right, b.top + 10, "simulated"); ink_black(); }
+	text_at(x, b.top + 90, say1);
+	if (*say2) text_at(x, b.top + 101, say2);
 	lights_shown = t;
 	lights_flags_shown = (int)(M.now.flags & STF_SIMULATED);
 }
@@ -684,7 +702,7 @@ static void draw_all(void)
 	if (compact) { draw_mini(1); laid_out = 1; return; }
 	EraseRect(PORT_RECT(win));
 	layout();
-	for (int i = 0; i < 3; i++) D[i].drawn = 0;
+	for (int i = 0; i < 4; i++) D[i].drawn = 0;
 	dials_update(1);
 	draw_lights();
 	for (int i = 0; i < 3; i++) C[i].drawn = 0;
@@ -970,15 +988,15 @@ static void modal_box(int w, int h, const char *head, const char *body)
 }
 static void about(void)
 {
-	modal_box(360, 178, "Aurora68 Status 2.0",
+	modal_box(360, 178, "Aurora68 Status 2.1",
 	          "The Raspberry Pi inside this Macintosh: its temperature, its clock and whether the firmware is "
-	          "slowing it down, the 68k's speed, what each ARM core is doing, its memory, its network and its "
+	          "slowing it down, the 68k's speed, how much the Mac runs native ARM code, what each ARM core is doing, its memory, its network and its "
 	          "cards, once a second.\r\r"
 	          "Part of Aurora68. Free software under the Mozilla Public License 2.0.");
 }
 
 /* ---- Edit > Copy: every number as text ---- */
-static char report[1400];
+static char report[1600];
 static void copy_report(void)
 {
 	const struct st_now *n = &M.now;
@@ -991,6 +1009,13 @@ static void copy_report(void)
 	cat(report, "\rARM clock: "); cat(report, fmt_mhz(b, n->arm_hz)); cat(report, ", measured "); cat(report, fmt_mhz(b, n->arm_meas_hz));
 	cat(report, ", nominal "); cat(report, fmt_mhz(b, n->arm_max_hz));
 	cat(report, "\r68k: "); cat(report, fmt_mips(b, n->insn_rate));
+	cat(report, "\rNative ARM: "); cat(report, fmt_native(b, n));
+	if (n->nat_state == NAT_ON) {
+		cat(report, " of core 0");
+		if (M.nat_cps != ST_UNKNOWN) { cat(report, ", "); fmt_num(b, M.nat_cps); cat(report, b); cat(report, " calls a second"); }
+		cat(report, " ("); fmt_num(b, n->nat_calls); cat(report, b); cat(report, " since start-up)");
+	} else if (n->nat_state && n->nat_state != ST_UNKNOWN)
+		cat(report, n->nat_state & 8U ? " (the Aurora68 Accelerator panel)" : n->nat_state & 4U ? " (Classic Mode)" : " (cmdline.txt)");
 	cat(report, "\rPower: ");
 	if (n->throttled == ST_UNKNOWN) cat(report, "not reported");
 	else {

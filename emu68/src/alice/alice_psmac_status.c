@@ -8,7 +8,9 @@
  * own screen, as gauges. Alice68's status page (alice_status.h, at slot-$9 window + 0x50000 on the
  * Mac) already had a place for most of them, filled for the Amiga's cores; this file fills it for
  * the Macintosh build, from core 3's loop once a second (alice_status_poll calls it), and adds what
- * the gauges need at the page's end (0x1a0-0x1ff, alice_status.h).
+ * the gauges need at the page's end (0x1a0-0x1ff, alice_status.h). Status 2.1 (13 December 2026) adds a
+ * fourth dial: core 0's time in the Mac's native ARM code (psmac_native.c's psmac_native_stats), during which
+ * the 68k waits, so the 68k's MIPS fall as this rises.
  *
  * The cores, as Aurora68 uses them:
  *   0  the 68k: Emu68's JIT and the code it made. It never idles (the Mac's ROM waits in loops, not
@@ -53,6 +55,8 @@ extern int alice_mbox_once(uint32_t tag, uint32_t a, uint32_t b, uint32_t out[2]
 extern const char *psmac_option(const char *key);
 extern volatile uint64_t psmac_core1_idle_ticks, psmac_bus_busy_ticks;
 extern const volatile struct a68v_block *psmac_videocard_block(void);
+extern uint32_t psmac_native_state(void);
+extern uint64_t psmac_native_stats(uint32_t *calls);
 
 #define UNK ALICE68_ST_UNKNOWN
 
@@ -77,6 +81,8 @@ enum { FW_TEMP, FW_TEMP_MAX, FW_ARM, FW_ARM_MEAS, FW_ARM_MAX, FW_N };
 static int started, sensors_off, sim, said;
 static uint64_t t_prev, t_first, idle_prev, bus_prev, insn_prev;
 static uint32_t load1 = UNK, load2 = UNK, rate = UNK;
+static uint64_t native_prev;
+static uint32_t native_load, native_calls;   /* core 0 in the Mac's ARM code: hundredths of a percent, calls */
 static uint32_t sim_temp, sim_arm, sim_bits;
 static const volatile struct alice68_status *page;     /* for the remote's /state (psmac_remote.c) */
 
@@ -128,6 +134,7 @@ void psmac_status_measure(uint64_t now, uint64_t hz)
         t_first = t_prev = now;
         idle_prev = psmac_core1_idle_ticks; bus_prev = psmac_bus_busy_ticks;
         insn_prev = __m68k_state ? __m68k_state->INSN_COUNT : 0;
+        native_prev = psmac_native_stats(&native_calls);
         if (sim) kprintf("[PSMAC] status: mac.sensorsim=on: the temperature, clock and throttling on the status page are made up\n");
         else if (sensors_off) kprintf("[PSMAC] status: mac.sensors=off: the firmware's temperature and clock are not read\n");
         return;
@@ -141,6 +148,13 @@ void psmac_status_measure(uint64_t now, uint64_t hz)
     else { uint64_t i = idle - idle_prev; load1 = i >= dt ? 0 : (uint32_t)(10000u - i * 10000u / dt); }
     { uint64_t b = bus - bus_prev; load2 = b >= dt ? 10000u : (uint32_t)(b * 10000u / dt); }
     rate = __m68k_state ? (uint32_t)((insn - insn_prev) * hz / dt) : UNK;
+    /* core 0's time in native ARM code (psmac_native.c), the call running now included */
+    {
+        uint64_t nu = psmac_native_stats(&native_calls), dus = dt * 1000000u / hz;
+        uint64_t d = nu > native_prev ? nu - native_prev : 0;
+        native_load = !dus ? 0 : d >= dus ? 10000u : (uint32_t)(d * 10000u / dus);
+        native_prev = nu;
+    }
     t_prev = now; idle_prev = idle; bus_prev = bus; insn_prev = insn;
 
     if (sim) simulate(now, hz);
@@ -174,6 +188,9 @@ void psmac_status_fill(volatile struct alice68_status *s)
     s->core[1].busy = load1;
     s->core[2].busy = load2;
     s->insn_rate = rate;
+    s->native_state = psmac_native_state();
+    s->native_load = native_load;
+    s->native_calls = native_calls;
     s->heap_free = (uint32_t)tlsf_get_free_size(tlsf);
     s->heap_total = (uint32_t)tlsf_get_total_size(tlsf);
 

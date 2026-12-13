@@ -39,6 +39,7 @@ static void offsets(void)
 	CHECK(O_VC_SHOWN == OFF(vcard_shown)); CHECK(O_VC_DROPPED == OFF(vcard_dropped)); CHECK(O_SND_OUT == OFF(snd_out));
 	CHECK(O_SND_PLAYING == OFF(snd_playing)); CHECK(O_SND_UNDERRUNS == OFF(snd_underruns)); CHECK(O_STR_STATE == OFF(str_state));
 	CHECK(O_STR_LOAD == OFF(str_load)); CHECK(O_STR_UNDERRUNS == OFF(str_underruns));
+	CHECK(O_NAT_STATE == OFF(native_state)); CHECK(O_NAT_LOAD == OFF(native_load)); CHECK(O_NAT_CALLS == OFF(native_calls));
 	CHECK(ST_PAGE == sizeof(struct alice68_status)); CHECK(ST_MAGIC == ALICE68_STATUS_MAGIC);
 	CHECK(ST_UNKNOWN == ALICE68_ST_UNKNOWN); CHECK(STF_SIMULATED == ALICE68_STF_SIMULATED);
 	CHECK(OFF(core[1].busy) == O_CORE + 32 + 4); CHECK(OFF(core[2].name) == O_CORE + 64 + 8);
@@ -64,6 +65,8 @@ static void page(unsigned size, int hot, unsigned long up_ms, unsigned long rx)
 	put(O_INSN_RATE, hot ? 31000000UL : 169300000UL);
 	put(O_HEAP_FREE, 43201234UL); put(O_HEAP_TOTAL, 64UL << 20);
 	if (hot) { put(O_VC_STATE, 2); put(O_VC_LOAD, 734); put(O_VC_BUFFER, 8200); put(O_SND_OUT, 1); put(O_STR_STATE, 0); }
+	/* native ARM calls: QEMU's page here is a kernel from before 13 December 2026 (0); the hot Pi runs Quake, 60 calls a second */
+	if (hot) { put(O_NAT_STATE, 1); put(O_NAT_LOAD, 3712); put(O_NAT_CALLS, up_ms / 1000UL * 60UL); }
 	if (size < ST_PAGE) memset(pg + size, 0xAA, ST_PAGE - size);   /* past an older page: whatever lies there */
 }
 
@@ -86,6 +89,7 @@ int main(void)
 	SAME(fmt_pct(b, n.core[2].busy), "25%"); SAME(fmt_pct(b, n.core[0].busy), "--");
 	SAME(fmt_mb(b, n.heap_free), "41.2 MB"); SAME(fmt_mb(b, n.jit_free), "5.0 MB");
 	CHECK(n.vc_state == ST_UNKNOWN && n.snd_out == ST_UNKNOWN);
+	CHECK(n.nat_state == 0 && n.nat_load == 0);              /* a kernel that does not say */
 	SAME(n.build, "Emu68 1.1 psmac");
 
 	/* a hot Pi 3B, frequency capped: the owner's case */
@@ -97,12 +101,16 @@ int main(void)
 	CHECK(!TH_NOW(n.throttled, 0) && TH_NOW(n.throttled, 1) && TH_NOW(n.throttled, 2) && TH_NOW(n.throttled, 3));
 	CHECK(!TH_PAST(n.throttled, 0) && TH_PAST(n.throttled, 1));
 	CHECK(n.vc_state == 2 && n.vc_load == 734); SAME(fmt_secs(b, n.vc_buffer_ms), "8.2 s");
+	CHECK(n.nat_state == NAT_ON && n.nat_calls == 6000); SAME(fmt_pct(b, n.nat_load), "37%");
+	put(O_NAT_STATE, 8);                                      /* turned off by the Accelerator panel */
+	CHECK(st_parse(pg, &n) == 1 && n.nat_state == 8);
 
 	/* an older kernel's page (size 0x1a0): the new fields not measured, whatever lies past the size */
 	page(0x1A0, 1, 100000, 1000);
 	CHECK(st_parse(pg, &n) == 1);
 	CHECK(n.arm_max_hz == ST_UNKNOWN && n.insn_rate == ST_UNKNOWN && n.vc_state == ST_UNKNOWN && n.str_underruns == ST_UNKNOWN);
 	CHECK(n.temp_mc == 81234);
+	CHECK(n.nat_state == ST_UNKNOWN && n.nat_load == ST_UNKNOWN);
 
 	/* not a page */
 	memset(pg, 0, sizeof pg);
@@ -117,6 +125,7 @@ int main(void)
 		st_parse(pg, &n);
 		st_update(&m, &n);
 	}
+	CHECK(m.nat_cps == 60);                                   /* native calls a second, from the hot readings */
 	CHECK(m.rx_bps[1] == 12800); SAME(fmt_rate(b, m.rx_bps[1]), "12.5 KB/s"); SAME(fmt_rate(b, m.tx_bps[1]), "1.3 KB/s");
 	CHECK(m.hist_n == 5);                                     /* a point every two seconds */
 	CHECK(st_hist(&m, m.h_temp, 0) == 81234 && st_hist(&m, m.h_mhz, 0) == 600);
@@ -128,7 +137,7 @@ int main(void)
 	/* the Pi restarts: uptime goes back, the history starts again */
 	page(ST_PAGE, 0, 2000, 0);
 	st_parse(pg, &n); st_update(&m, &n);
-	CHECK(m.hist_n == 1 && m.rx_bps[1] == ST_UNKNOWN);
+	CHECK(m.hist_n == 1 && m.rx_bps[1] == ST_UNKNOWN && m.nat_cps == ST_UNKNOWN);
 	/* the history ring wraps */
 	for (int s = 0; s < 2 * HIST_N + 7; s++) { page(ST_PAGE, 0, 4000UL + 2000UL * s, 0); st_parse(pg, &n); st_update(&m, &n); }
 	CHECK(m.hist_n == HIST_N && st_hist(&m, m.h_mhz, HIST_N - 1) == 700 && st_hist(&m, m.h_mhz, HIST_N) == ST_UNKNOWN);

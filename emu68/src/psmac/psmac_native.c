@@ -125,6 +125,11 @@ volatile int psmac_native_depth;                /* 1 while an image runs, 2 it f
 static uint64_t native_fault_esr, native_fault_far, native_fault_elr;
 static int native_fault_el0;
 static struct native_image *native_running;
+/* for Aurora68 Status's dial (psmac_native_stats): core 0's time in ARM code, written by core 0, read by core 3.
+   run_t0 is set while a call runs, so a long call shows while it runs; at its end run_t0 is cleared before
+   run_us grows, so a reader may miss the call's time for one reading but never counts it twice */
+static volatile uint64_t run_us, run_t0;
+static volatile uint32_t run_calls;
 static uint32_t native_log_lines;
 static volatile uint64_t native_deadline;       /* psmac_boot_now_us() at which the watchdog stops the call; 0 none */
 static volatile int native_watch;               /* 0 idle, 1 the watchdog is stopping the call, 2 it has */
@@ -644,6 +649,21 @@ uint32_t psmac_native_state(void)
     return r ? r : ALICE_NAT_ON;
 }
 
+/* Aurora68 Status (alice_psmac_status.c, core 3): microseconds core 0 has spent in ARM code since boot, the call
+   running now included, and the calls made */
+uint64_t psmac_native_stats(uint32_t *calls)
+{
+    /* run_us first: a call that ended between the two loads then counts once (its run_t0 is already 0) or not yet */
+    uint64_t us = __atomic_load_n(&run_us, __ATOMIC_ACQUIRE);
+    uint64_t t0 = __atomic_load_n(&run_t0, __ATOMIC_ACQUIRE);
+    if (t0) {
+        uint64_t now = psmac_boot_now_us();
+        if (now > t0) us += now - t0;
+    }
+    if (calls) *calls = __atomic_load_n(&run_calls, __ATOMIC_RELAXED);
+    return us;
+}
+
 static struct native_image *image_of(uint32_t handle)
 {
     uint32_t i = (handle & 0xffu) - 1u;
@@ -870,6 +890,8 @@ static int native_run(struct a68n_block *b, struct native_image *im, int resume)
     if (sctlr_call != sctlr) __asm__ volatile("msr SCTLR_EL1, %0\n\tisb" :: "r"(sctlr_call));
 
     uint64_t t0 = psmac_boot_now_us();
+    __atomic_store_n(&run_t0, t0 ? t0 : 1, __ATOMIC_RELEASE);
+    if (!resume) __atomic_store_n(&run_calls, run_calls + 1u, __ATOMIC_RELAXED);
     psmac_native_depth = 1;
     __atomic_store_n(&native_deadline, native_limit_ms ? t0 + (uint64_t)native_limit_ms * 1000u : 0, __ATOMIC_RELEASE);
     uint64_t r = resume ? a68n_resume()
@@ -880,6 +902,8 @@ static int native_run(struct a68n_block *b, struct native_image *im, int resume)
     int how = psmac_native_depth;
     psmac_native_depth = 0;
     uint64_t us = psmac_boot_now_us() - t0;
+    __atomic_store_n(&run_t0, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&run_us, run_us + us, __ATOMIC_RELEASE);
 
     if (sctlr_call != sctlr) __asm__ volatile("msr SCTLR_EL1, %0\n\tisb" :: "r"(sctlr));
     /* the watchdog may be stopping this call right now: wait for it, then make the arena executable again */

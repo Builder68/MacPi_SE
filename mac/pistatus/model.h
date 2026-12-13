@@ -49,6 +49,10 @@ typedef unsigned int u32;              /* 32 bits on the 68k and on the host ali
 #define O_STR_STATE    0x1E4
 #define O_STR_LOAD     0x1E8
 #define O_STR_UNDERRUNS 0x1EC
+#define O_NAT_STATE    0x1F0                    /* 13 December 2026: native ARM calls (Status 2.1's fourth dial) */
+#define O_NAT_LOAD     0x1F4
+#define O_NAT_CALLS    0x1F8
+#define NAT_ON         1U                       /* O_NAT_STATE: calls are taken; 0: the kernel does not say; else off */
 #define STF_SIMULATED  2U
 
 /* one reading of the page, in plain numbers (ST_UNKNOWN where not measured, or past an older page's size) */
@@ -62,6 +66,8 @@ struct st_now {
 	struct { u32 kind, link, rx_bytes, tx_bytes; } net[2];
 	u32 vc_state, vc_load, vc_decode_us, vc_draw_us, vc_buffer_ms, vc_underruns, vc_shown, vc_dropped;
 	u32 snd_out, snd_playing, snd_underruns, str_state, str_load, str_underruns;
+	u32 nat_state, nat_load, nat_calls;     /* native ARM calls: NAT_ON or why off (0: not said), core 0's share in
+	                                           hundredths of a percent, calls since boot */
 };
 
 /* what the window shows, kept between readings: rates, and the history the strip charts draw */
@@ -72,6 +78,7 @@ struct st_model {
 	int have_prev;
 	u32 prev_up, prev_rx[2], prev_tx[2];
 	u32 rx_bps[2], tx_bps[2];                /* bytes a second, ST_UNKNOWN until two readings */
+	u32 prev_calls, nat_cps;                /* native calls a second, ST_UNKNOWN until two readings */
 	u32 mips_peak;                          /* the highest MIPS seen, for the dial's and the chart's scale */
 	u32 last_hist_s;
 	int hist_head, hist_n;                  /* the newest point is hist[(hist_head - 1) mod HIST_N] */

@@ -868,6 +868,9 @@ static void pi_json(struct hconn *h)
     out_str(h, "\"core_load\": [");
     for (int i = 0; i < 4; i++) pi_num(h, 0, s->core[i].busy, 100u, 1, i < 3 ? ", " : "], ");
     pi_num(h, "heap_free_kb", s->heap_free, 1024u, 0, ", ");
+    OUTF(h, "\"native_arm\": %s, ", s->native_state == 1u ? "true" : "false");
+    pi_num(h, "native_arm_load", s->native_load, 100u, 1, ", ");
+    OUTF(h, "\"native_arm_calls\": %u, ", s->native_calls);
     OUTF(h, "\"simulated\": %s},\n", s->flags & ALICE68_STF_SIMULATED ? "true" : "false");
 }
 static void state_json(struct hconn *h)

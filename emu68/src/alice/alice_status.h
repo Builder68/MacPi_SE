@@ -112,7 +112,14 @@ struct alice68_status {
     unsigned int str_state;     /* 0x1e4 the card's stream channel (music): 0 idle, 1 playing, 2 paused, 3 ended, 4 error */
     unsigned int str_load;      /* 0x1e8 its decoder's share of its core, per mille */
     unsigned int str_underruns; /* 0x1ec output frames the stream did not have while it played */
-    unsigned int reserved4[4];  /* 0x1f0 */
+    /* Added 13 December 2026 for Aurora68 Status 2.1's fourth dial, in what was reserved4 (size stays 0x200): an
+       older kernel left these 0, which native_state never is when filled */
+    unsigned int native_state;  /* 0x1f0 native ARM calls from the Mac (alice_psmac.h ALICE_NAT_*: 1 on, else why off);
+                                         0: this kernel does not say; ALICE68_ST_UNKNOWN: not on this machine (the Amiga) */
+    unsigned int native_load;   /* 0x1f4 core 0's time in the Mac's native ARM code over the last second, hundredths of
+                                         a percent (the 68k waits meanwhile), as core[].busy */
+    unsigned int native_calls;  /* 0x1f8 native calls the Mac has made since boot */
+    unsigned int reserved4;     /* 0x1fc */
 };                              /* 0x200 */
 
 _Static_assert(sizeof(struct alice68_status_core) == 32, "core");
@@ -126,6 +133,7 @@ _Static_assert(__builtin_offsetof(struct alice68_status, usb_in_bytes) == 0x180,
 _Static_assert(__builtin_offsetof(struct alice68_status, arm_max_hz) == 0x1a0, "arm_max_hz");
 _Static_assert(__builtin_offsetof(struct alice68_status, vcard_state) == 0x1b8, "vcard");
 _Static_assert(__builtin_offsetof(struct alice68_status, snd_out) == 0x1d8, "snd");
+_Static_assert(__builtin_offsetof(struct alice68_status, native_state) == 0x1f0, "native");
 _Static_assert(sizeof(struct alice68_status) == 0x200, "size");
 
 #endif
