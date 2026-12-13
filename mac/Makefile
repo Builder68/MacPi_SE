@@ -402,7 +402,7 @@ $(B)/qhost: quake/test/qhost.c $(QK_OBJS) $(QK_HDRS)
 	$(ARMLD) -EB -static -o $@ $(B)/qhost.o $(QK_OBJS)
 quake-test: $(B)/qhost
 	@test -f "$(QDATA)/id1/pak0.pak" || { echo "quake-test: QDATA=dir with id1/pak0.pak, please"; exit 1; }
-	qemu-aarch64_be $(B)/qhost $(QDATA) 300 640 400 1 32 $(B)/qhost.ppm RESIZE=800x500
+	qemu-aarch64_be $(B)/qhost $(QDATA) 300 640 400 1 32 $(B)/qhost.ppm RESIZE=800x500 SOUND=$(B)/qhost.wav
 .PHONY: quake quake-test
 
 # ---- Aurora68 Dual Example (sdk/native/a68dual.h, mkdual.py): routines written once, on the ARM core when Aurora68

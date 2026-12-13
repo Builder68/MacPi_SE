@@ -375,6 +375,50 @@ void IN_Move(usercmd_t *cmd)
 	}
 }
 
+/* ---- sound: Quake's mixer writes into the Mac's ring (qmac.h, struct qsound); "DMA" is what the Mac has played ---- */
+
+static struct qsound *q_snd;
+
+qboolean SNDDMA_Init(void)
+{
+	struct qsound *s = q_snd;
+	byte *ring;
+	if (!s || s->frames < 1024 || (s->frames & (s->frames - 1)) || !s->rate
+	    || !((s->bits == 16 && s->chans == 2) || (s->bits == 8 && s->chans == 1)))
+		return false;
+	ring = a68_mac(q_env, s->ring, s->frames * s->chans * (s->bits / 8));
+	if (!ring)
+		return false;
+	memset((void *)&sn, 0, sizeof sn);
+	sn.channels = (int)s->chans;
+	sn.samplebits = (int)s->bits;
+	sn.speed = (int)s->rate;
+	sn.samples = (int)(s->frames * s->chans);
+	sn.submission_chunk = 1;
+	sn.buffer = ring;
+	sn.soundalive = sn.gamealive = true;
+	shm = &sn;
+	s->played = s->mixed = 0;
+	return true;
+}
+
+/* where the Mac is in the ring, in mono samples (Quake counts the wraps) */
+int SNDDMA_GetDMAPos(void)
+{
+	shm->samplepos = (int)((q_snd->played * q_snd->chans) & (q_snd->frames * q_snd->chans - 1));
+	return shm->samplepos;
+}
+
+void SNDDMA_Submit(void)
+{
+	if (q_snd && shm)
+		q_snd->mixed = (qu32)paintedtime;
+}
+
+void SNDDMA_Shutdown(void)
+{
+}
+
 /* ---- the entry point ---- */
 
 static double last;
@@ -407,6 +451,7 @@ static uint64_t q_init(struct qinit *in)
 	parms.membase = mem + vbytes;
 	parms.memsize = (int)(in->memsize - vbytes);
 	parms.basedir = ".";
+	q_snd = in->sound ? a68_mac(q_env, in->sound, sizeof(struct qsound)) : NULL;
 
 	strncpy(args, in->args, sizeof args - 1);
 	argv[argc++] = "quake";

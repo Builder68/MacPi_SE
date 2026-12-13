@@ -16,7 +16,7 @@ typedef unsigned long qu32;
 typedef long qs32;
 #endif
 
-#define QMAC_VERSION 1
+#define QMAC_VERSION 2         /* 2: sound (qinit.sound, struct qsound) */
 #define QS_INIT  1
 #define QS_FRAME 2
 #define QR_OK    0
@@ -45,6 +45,7 @@ struct qinit {
 	qu32 version;          /* QMAC_VERSION */
 	qu32 box;              /* the mailbox (struct qbox) */
 	qu32 mem, memsize;     /* Quake's memory: the picture buffers for QMAX_W x QMAX_H first, then the hunk */
+	qu32 sound;            /* a struct qsound, or 0: no sound */
 	char args[256];                 /* the command line ("-mem 16" and so on), no program name */
 	char msg[256];                  /* why it stopped */
 };
@@ -73,8 +74,23 @@ struct qframe {
 #define QF_DRAWN   2            /* a new picture is in out */
 #define QF_MOUSE   4            /* Quake wants the mouse (playing, not in the menu, the console or a demo) */
 
+/* Sound: Quake mixes into a ring in Mac RAM, ahead of what the Mac has played; the Mac's Sound Manager takes from it
+   at interrupt time (between frames: nothing on the Mac runs while the ARM code does) and plays silence where Quake
+   has not mixed yet. Frame t (one sample a channel) is at ring + (t mod frames) * chans * bits / 8; 16-bit samples
+   are signed and big-endian, 8-bit ones unsigned (0x80 is silence), as the Sound Manager wants them. */
+struct qsound {
+	qu32 rate;             /* frames a second */
+	qu32 bits, chans;      /* 16 and 2, or 8 and 1 */
+	qu32 frames;           /* the ring's length in frames, a power of 2 */
+	qu32 ring;             /* its Mac address */
+	volatile qu32 played;  /* frames the Mac has taken (moved by the Mac only) */
+	volatile qu32 mixed;   /* frames Quake has mixed (moved by Quake only); the Mac never takes past it */
+	qu32 spare;
+};
+
 _Static_assert(sizeof(struct qbox) == 264 + QBOX_DATA, "qbox");
-_Static_assert(sizeof(struct qinit) == 16 + 512, "qinit");
+_Static_assert(sizeof(struct qinit) == 20 + 512, "qinit");
+_Static_assert(sizeof(struct qsound) == 32, "qsound");
 _Static_assert(__builtin_offsetof(struct qframe, mx) == 156 && __builtin_offsetof(struct qframe, pal) == 168
                && sizeof(struct qframe) == 1192, "qframe");
 #endif

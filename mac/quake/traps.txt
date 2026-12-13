@@ -4,3 +4,7 @@ AA28 l GetCTSeed()
 A852 - HideCursor()
 A853 - ShowCursor()
 A974 b Button()
+# the Sound Manager (Inside Macintosh: Sound): Quake's sound through a double buffer
+A807 w SndNewChannel(void *chanp:l, int synth:w, long init:l, void *userRoutine:l)
+A801 w SndDisposeChannel(void *chan:l, int quietNow:b)
+A800/00200008 w SndPlayDoubleBuffer(void *chan:l, void *header:l)

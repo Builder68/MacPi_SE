@@ -12,8 +12,9 @@ SVR4 ABI reads a pointer result from A0): a BOOLEAN as 0 or 1, an INTEGER sign-e
 
 A trap that dispatches on a selector in D0 (the Movie Toolbox's _QuickTimeDispatch, the Alias and Folder
 Managers' _AliasDispatch, the File Manager's _HighLevelFSDispatch) is written TRAP/SELECTOR, e.g.
-AAAA/0188: the glue loads the selector into D0 (all of it, as moveq would) just before the trap. Result kind p is a pointer
-(as l, typed void * in the header). Both added on 23 November 2026 for the QuickTime import (mac/vdec).
+AAAA/0188: the glue loads the selector into D0 (all of it, as moveq would) just before the trap; up to 8 digits,
+for the Sound Manager's _SoundDispatch (A800/00200008, SndPlayDoubleBuffer: a long selector, as 203C loads it).
+Result kind p is a pointer (as l, typed void * in the header). Both added on 23 November 2026 for the QuickTime import (mac/vdec).
 MPL-2.0.
 """
 import argparse, re
@@ -29,7 +30,7 @@ for ln in open(a.spec):
     ln = ln.strip()
     if not ln or ln.startswith('#'):
         continue
-    m = re.match(r'([0-9A-Fa-f]{4})(?:/([0-9A-Fa-f]{1,4}))?\s+([-lwbp])\s+(\w+)\((.*)\)$', ln)
+    m = re.match(r'([0-9A-Fa-f]{4})(?:/([0-9A-Fa-f]{1,8}))?\s+([-lwbp])\s+(\w+)\((.*)\)$', ln)
     if not m:
         raise SystemExit(f"bad line: {ln}")
     trap, sel, res, name, args = m.groups()

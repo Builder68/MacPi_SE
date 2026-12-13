@@ -4,7 +4,9 @@
  *   qhost DATADIR FRAMES WIDTH HEIGHT SCALE DEPTH OUT.ppm [ARGS...]
  *
  * Runs QS_INIT, then FRAMES frames (each after 1/60 s of the clock), and writes the last picture drawn as a PPM.
- * WIDTH x HEIGHT may change at frame FRAMES/2 when RESIZE=WxH is in ARGS (the window being resized). */
+ * WIDTH x HEIGHT may change at frame FRAMES/2 when RESIZE=WxH is in ARGS (the window being resized).
+ * SOUND=OUT.wav in ARGS gives Quake a sound ring (16-bit stereo, 22050 Hz; SOUND8=OUT.wav: 8-bit mono) and plays it
+ * as the Mac does: 512 frames at a time as the clock moves, silence where Quake has not mixed yet, into OUT.wav. */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,6 +137,78 @@ static void write_ppm(const char *name, const uint8_t *p, unsigned w, unsigned h
 
 static int num(const char *s) { return atoi(s); }
 
+/* ---- the Mac's side of the sound: the double-buffer callback, as quake.c does it, into a WAV file ---- */
+
+#define SND_RING  16384
+#define SND_CHUNK 512
+static struct qsound *snd;
+static int wav_fd = -1;
+static long wav_bytes, snd_short, snd_taken, snd_loud;
+static double snd_due;
+
+static void put32le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+
+static void wav_header(void)
+{
+	uint8_t h[44];
+	unsigned bpf = snd->chans * snd->bits / 8;
+	memcpy(h, "RIFF", 4); put32le(h + 4, (uint32_t)(36 + wav_bytes)); memcpy(h + 8, "WAVEfmt ", 8);
+	put32le(h + 16, 16); put32le(h + 20, 1 | snd->chans << 16); put32le(h + 24, snd->rate);
+	put32le(h + 28, snd->rate * bpf); put32le(h + 32, bpf | snd->bits << 16); memcpy(h + 36, "data", 4);
+	put32le(h + 40, (uint32_t)wav_bytes);
+	h_lseek(wav_fd, 0, 0);
+	h_write(wav_fd, h, 44);
+	h_lseek(wav_fd, 0, 2);
+}
+
+/* one buffer: what Quake has mixed, up to SND_CHUNK frames, then silence */
+static void snd_take(void)
+{
+	static uint8_t buf[SND_CHUNK * 4];
+	unsigned bpf = snd->chans * snd->bits / 8, i, k;
+	const uint8_t *ring = (const uint8_t *)(uintptr_t)snd->ring;
+	int32_t avail = (int32_t)(snd->mixed - snd->played);
+	unsigned n;
+	if (avail < 0 || avail > (int32_t)snd->frames) {
+		snd->played = snd->mixed;
+		avail = 0;
+	}
+	n = (unsigned)avail < SND_CHUNK ? (unsigned)avail : SND_CHUNK;
+	for (i = 0; i < n; i++)
+		memcpy(buf + i * bpf, ring + ((snd->played + i) & (snd->frames - 1)) * bpf, bpf);
+	memset(buf + n * bpf, snd->bits == 8 ? 0x80 : 0, (SND_CHUNK - n) * bpf);
+	snd->played += n;
+	snd_taken += n;
+	snd_short += SND_CHUNK - n;
+	/* to the WAV: little-endian 16-bit; and how much of it is not near silence */
+	for (k = 0; k < SND_CHUNK * bpf; k += snd->bits / 8) {
+		int v;
+		if (snd->bits == 16) {
+			uint8_t t = buf[k];
+			v = (int16_t)(t << 8 | buf[k + 1]);
+			buf[k] = buf[k + 1];
+			buf[k + 1] = t;
+		} else {
+			v = (buf[k] - 128) << 8;
+		}
+		if (v > 2000 || v < -2000)
+			snd_loud++;
+	}
+	if (wav_fd >= 0) {
+		h_write(wav_fd, buf, SND_CHUNK * bpf);
+		wav_bytes += SND_CHUNK * bpf;
+	}
+}
+
+/* the clock moved dt seconds: the Mac played that much */
+static void snd_play(double dt)
+{
+	if (!snd)
+		return;
+	for (snd_due += dt * snd->rate; snd_due >= SND_CHUNK; snd_due -= SND_CHUNK)
+		snd_take();
+}
+
 static int hmain(int argc, char **argv)
 {
 	uint8_t *mac;
@@ -155,17 +229,32 @@ static int hmain(int argc, char **argv)
 	box = (struct qbox *)mac;
 	in = (struct qinit *)(mac + sizeof(struct qbox));
 	f = (struct qframe *)((uint8_t *)in + sizeof *in);
-	out = (uint8_t *)f + sizeof *f + 64;
+	snd = (struct qsound *)((uint8_t *)f + sizeof *f + 64);
+	out = (uint8_t *)(snd + 1) + SND_RING * 4 + 64;
 	in->version = QMAC_VERSION;
 	in->box = (uint32_t)(uintptr_t)box;
 	in->mem = (uint32_t)(uintptr_t)(out + QMAX_W * 2 * QMAX_H * 2 * 4);
 	in->memsize = (uint32_t)(MAC_BASE + MAC_SIZE - in->mem);
 	in->args[0] = 0;
+	in->sound = 0;
 	for (i = 8; i < argc; i++) {
 		if (!strncmp(argv[i], "RESIZE=", 7)) {
 			char *x;
 			rw = (int)strtol(argv[i] + 7, &x, 10);
 			rh = atoi(x + 1);
+			continue;
+		}
+		if (!strncmp(argv[i], "SOUND=", 6) || !strncmp(argv[i], "SOUND8=", 7)) {
+			int eight = argv[i][5] == '8';
+			memset(snd, 0, sizeof *snd);
+			snd->rate = 22050;
+			snd->bits = eight ? 8 : 16;
+			snd->chans = eight ? 1 : 2;
+			snd->frames = SND_RING;
+			snd->ring = (uint32_t)(uintptr_t)(snd + 1);
+			in->sound = (uint32_t)(uintptr_t)snd;
+			wav_fd = (int)h_open(argv[i] + (eight ? 7 : 6), 01 | 0100 | 01000);
+			wav_header();
 			continue;
 		}
 		strcat(in->args, argv[i]);
@@ -176,7 +265,10 @@ static int hmain(int argc, char **argv)
 	h_log("[mac] init: %u %s (%ld asks)", (unsigned)r, in->msg, asks);
 	if (r)
 		return 1;
+	if (!in->sound)
+		snd = NULL;
 	for (i = 0; i < frames; i++) {
+		snd_play(1.0 / 60);
 		if (rw && i == frames / 2) { w = rw; h = rh; h_log("[mac] window now %dx%d", w, h); }
 		fake_us += 16667;
 		memset(f, 0, sizeof *f);
@@ -190,6 +282,16 @@ static int hmain(int argc, char **argv)
 		if (r) { h_log("[mac] frame %d: %u %s", i, (unsigned)r, f->msg); break; }
 	}
 	h_log("[mac] %d frames, %d drawn, %ld asks", i, drawn, asks);
+	if (snd) {
+		wav_header();
+		h_close(wav_fd);
+		h_log("[mac] sound: %ld frames played, %ld of them mixed by Quake, %ld samples loud; %u Hz %u-bit %s",
+		      snd_taken + snd_short, snd_taken, snd_loud, snd->rate, snd->bits, snd->chans == 2 ? "stereo" : "mono");
+		if (snd_taken < (snd_taken + snd_short) / 2 || !snd_loud) {
+			h_log("[mac] SOUND FAILED: Quake mixed too little, or only silence");
+			return 4;
+		}
+	}
 	write_ppm(argv[7], out, (unsigned)(w * scale), (unsigned)(h * scale), (unsigned)(w * scale * depth / 8),
 	          (unsigned)depth, pal);
 	return 0;

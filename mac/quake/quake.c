@@ -9,6 +9,10 @@
  * draws at half the size, two screen pixels a Quake pixel). Keys are read from the key map, so every key Quake
  * knows works, held or not; while Quake is playing (not in its menu, console or a demo) the pointer is hidden and
  * mouse moves turn and look. Hold Command to get the pointer back for the menus; Command-Q quits.
+ * Sound: Quake mixes on the ARM into a ring in Mac RAM (qmac.h, struct qsound) and the Sound Manager plays it from a
+ * double buffer (SndPlayDoubleBuffer), 16-bit stereo where the Sound Manager has 16-bit support (Aurora68 Sound) and
+ * 8-bit mono otherwise, at 22,050 Hz. The double buffer is refilled at interrupt time, which on Aurora68 is only
+ * between frames (nothing on the Mac runs while the ARM code does), so Quake mixes 0.1 s ahead.
  * Needs the "Aurora68 Native" extension and a kernel with native calls, a screen of 256 colours or more (the HDMI
  * card; thousands or millions are fastest) and Quake's data: the id1 folder (pak0.pak, pak1.pak for the full game).
  */
@@ -23,6 +27,7 @@
 #define M_VIEW   130
 #define V_DOUBLE 1
 #define V_PAUSE  2
+#define V_SOUND  3
 #define OUT_MAX  (1280L * 1024)     /* the window's largest picture, in pixels */
 #define fsRdPerm   1
 #define fsRdWrPerm 3
@@ -51,6 +56,133 @@ static unsigned char taps[16];          /* key-down events: a key pressed and le
 static short ntaps;
 static char status[300];
 static unsigned long frames, fps_ticks, fps_frames;
+
+/* ---- sound: the Sound Manager plays what Quake mixed (qmac.h, struct qsound) ---- */
+
+#define SND_RING  16384             /* the ring, frames: 0.74 s at 22,050 Hz */
+#define SND_CHUNK 512               /* a half of the double buffer, frames: 23 ms */
+#define SND_RATE  0x56220000UL      /* 22,050 Hz as Fixed */
+#define dbBufferReady 1
+
+typedef struct {
+	long numFrames, flags, userInfo[2];
+	unsigned char data[SND_CHUNK * 4];
+} SndDB;
+typedef struct {
+	short numChannels, sampleSize, compressionID, packetSize;
+	unsigned long sampleRate;
+	SndDB *buffer[2];
+	void *doubleBack;
+} SndDBHeader;
+_Static_assert(sizeof(SndDBHeader) == 24 && __builtin_offsetof(SndDB, data) == 16, "Sound Manager layouts");
+
+static struct qsound *qs;           /* in Mac RAM; the ring follows it */
+static void *chan;                  /* the sound channel, or 0: no sound */
+static SndDBHeader dbh;
+static volatile short snd_muted;
+static short snd_ok;                /* playing */
+
+static long gestalt(unsigned long sel, long *resp)
+{
+	long err, r;
+	__asm__ volatile("move.l %2,%%d0\n\t.short 0xA1AD\n\tmove.l %%a0,%1\n\tmove.l %%d0,%0"
+	                 : "=g"(err), "=g"(r) : "g"(sel) : "d0", "d1", "d2", "a0", "a1", "memory");
+	*resp = r;
+	return (short)err;                  /* an OSErr: the low word */
+}
+
+/* the double-back procedure, at interrupt time: what Quake has mixed, up to a buffer, then silence. Never past
+   what Quake mixed, so with Quake paused or in the background the Mac plays silence and Quake's clock waits too. */
+__attribute__((used)) void snd_fill(SndDB *db)
+{
+	unsigned long bpf = qs->chans * qs->bits / 8, n, pos, first;
+	unsigned char *ring = (unsigned char *)(qs + 1), quiet = qs->bits == 8 ? 0x80 : 0;
+	long avail = (long)(qs->mixed - qs->played);
+	if (avail < 0 || avail > (long)qs->frames) {    /* Quake started its count again: follow it */
+		qs->played = qs->mixed;
+		avail = 0;
+	}
+	n = avail < SND_CHUNK ? (unsigned long)avail : SND_CHUNK;
+	pos = qs->played & (qs->frames - 1);
+	first = qs->frames - pos < n ? qs->frames - pos : n;
+	if (snd_muted) {
+		memset(db->data, quiet, n * bpf);
+	} else {
+		memcpy(db->data, ring + pos * bpf, first * bpf);
+		memcpy(db->data + first * bpf, ring, (n - first) * bpf);
+	}
+	memset(db->data + n * bpf, quiet, (SND_CHUNK - n) * bpf);
+	qs->played += n;
+	db->numFrames = SND_CHUNK;
+	db->flags |= dbBufferReady;
+}
+
+/* the Sound Manager calls it the Pascal way, (chan, buffer), and it pops its arguments; C globals need no A5 */
+void snd_back(void);
+__asm__(".text\n\t.globl snd_back\nsnd_back:\n"
+        "\tmove.l 4(%sp),-(%sp)\n\tjsr snd_fill\n\taddq.l #4,%sp\n"
+        "\tmove.l (%sp)+,%a0\n\taddq.l #8,%sp\n\tjmp (%a0)\n");
+
+/* a channel playing the ring, before Quake starts (its S_Init sees the ring, the callback plays silence until Quake
+   mixes): 16-bit stereo where the Sound Manager says it has 16-bit support, else (or if that is refused) 8-bit mono */
+static short snd_err;               /* the Sound Manager's last refusal */
+
+static short snd_try(short sixteen)
+{
+	short i;
+	qs->bits = sixteen ? 16 : 8;
+	qs->chans = sixteen ? 2 : 1;
+	qs->played = qs->mixed = 0;
+	chan = 0;
+	if ((snd_err = SndNewChannel(&chan, 5 /* sampledSynth */, sixteen ? 0xC0 /* initStereo */ : 0x80 /* initMono */, 0))) {
+		chan = 0;
+		return 0;
+	}
+	dbh.numChannels = (short)qs->chans;
+	dbh.sampleSize = (short)qs->bits;
+	dbh.compressionID = 0;
+	dbh.packetSize = 0;
+	dbh.sampleRate = SND_RATE;
+	dbh.doubleBack = (void *)snd_back;
+	for (i = 0; i < 2; i++) {
+		dbh.buffer[i]->flags = 0;
+		snd_fill(dbh.buffer[i]);
+	}
+	if ((snd_err = SndPlayDoubleBuffer(chan, &dbh)) == 0)
+		return 1;
+	SndDisposeChannel(chan, 1);
+	chan = 0;
+	return 0;
+}
+
+static void snd_open(void)
+{
+	long resp;
+	short st = gestalt(TYPE('s', 'n', 'd', ' '), &resp) == 0 && (resp & (1L << 10));    /* SndPlayDoubleBuffer */
+	if (!st)
+		return;
+	qs = mac_newptr(sizeof(struct qsound) + SND_RING * 4L);
+	dbh.buffer[0] = mac_newptr(sizeof(SndDB));
+	dbh.buffer[1] = mac_newptr(sizeof(SndDB));
+	if (!qs || !dbh.buffer[0] || !dbh.buffer[1])
+		return;
+	memset(qs, 0, sizeof *qs);
+	qs->rate = 22050;
+	qs->frames = SND_RING;
+	qs->ring = (unsigned long)(qs + 1);
+	if (((resp & (1L << 12)) && snd_try(1)) || snd_try(0)) {
+		snd_ok = 1;
+		qi->sound = (unsigned long)qs;
+	}
+}
+
+static void snd_close(void)
+{
+	if (chan)
+		SndDisposeChannel(chan, 1);
+	chan = 0;
+	snd_ok = 0;
+}
 
 static void set_rect(Rect *r, short l, short t, short rt, short b)
 {
@@ -269,7 +401,7 @@ static void fit(short w, short h)
 static void title(void)
 {
 	char t[100], *p = t;
-	put(&p, "Aurora68 Quake  ");
+	put(&p, "Aurora68 Quake (ARM)  ");
 	num(&p, (unsigned long)qw); put(&p, " x "); num(&p, (unsigned long)qh);
 	if (scale == 2) put(&p, " (double)");
 	if (running && fps_ticks) {
@@ -490,6 +622,8 @@ static short start(void)
 	qi->mem = (unsigned long)mem;
 	qi->memsize = QVID_BYTES + hunk;
 	qi->args[0] = 0;
+	qi->sound = 0;
+	snd_open();
 	st = run(QS_INIT, qi, &res);
 	if (st != a68nOK || res != QR_OK) {
 		if (st != a68nOK) {
@@ -501,6 +635,7 @@ static short start(void)
 			put(&p, qi->msg);
 		}
 		*p = 0;
+		snd_close();
 		return 0;
 	}
 	return 1;
@@ -521,6 +656,9 @@ static void do_menu(long mr)
 		CheckItem(m_view, V_DOUBLE, scale == 2);
 		fit((short)(pr.right - pr.left), (short)(pr.bottom - pr.top));
 		title();
+	} else if (menu == M_VIEW && item == V_SOUND) {
+		snd_muted = (short)!snd_muted;
+		CheckItem(m_view, V_SOUND, !snd_muted);
 	} else if (menu == M_VIEW && item == V_PAUSE) {
 		paused = (short)!paused;
 		CheckItem(m_view, V_PAUSE, paused);
@@ -565,7 +703,7 @@ int main(void)
 	AppendMenu(m, pstr(pbuf, "Quit/Q"));
 	InsertMenu(m, 0);
 	m_view = NewMenu(M_VIEW, pstr(pbuf, "View"));
-	AppendMenu(m_view, pstr(pbuf, "Double Pixels/D;Pause/P"));
+	AppendMenu(m_view, pstr(pbuf, "Double Pixels/D;Pause/P;Sound"));
 	InsertMenu(m_view, 0);
 	DrawMenuBar();
 
@@ -594,6 +732,9 @@ int main(void)
 			draw_text();
 		else
 			title();
+		CheckItem(m_view, V_SOUND, snd_ok);
+		if (!snd_ok)
+			DisableItem(m_view, V_SOUND);
 	}
 
 	while (!quit) {
@@ -654,6 +795,7 @@ int main(void)
 		qf->keys[0] = QK_QUIT;
 		run(QS_FRAME, qf, &res);
 	}
+	snd_close();                                        /* before the program goes: the callback is in it */
 	if (arm)
 		A68NativeFree(arm);
 	return 0;
