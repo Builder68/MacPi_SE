@@ -1,8 +1,10 @@
 /* dual_arm_host.c - the ARM half of a mkdual.py build run under qemu-aarch64_be for dual_test.sh (MPL-2.0).
  *   dual_arm_host SHARED REQUESTS REPLIES
  * SHARED is the file the 68k test maps as the Mac's RAM at 0x20000000; requests come as 8 words (selector,
- * count, six arguments), replies go back as 4 (status, result high, result low, 0). A __builtin_trap() in the
- * image (a68d_ptr's refusal) is turned into a68nErrFault (-6), as the kernel does. No libc: raw syscalls. */
+ * count, six arguments), replies go back as 8 (status, result high, result low, the ask's five arguments). An ask
+ * (a68_ask) replies a68nAsks (1) with the code as the low result and waits for a request with selector 0xFFFFFFFF,
+ * whose first argument is the answer, as the kernel's Resume. A __builtin_trap() in the image (a68d_ptr's refusal)
+ * is turned into a68nErrFault (-6), as the kernel does. No libc: raw syscalls. */
 #include <stdint.h>
 #include <stdarg.h>
 #include "a68arm.h"
@@ -70,7 +72,19 @@ static void *t_mac_ptr(uint32_t addr, uint32_t len)
 		return 0;
 	return mac + (addr - MAC_BASE);
 }
-static uint32_t t_ask(uint32_t c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) { return ~0u; }
+static long rq = -1, rp = -1;
+static int readall(long fd, void *p, long n);
+
+static uint32_t t_ask(uint32_t c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+	uint32_t r[8] = { 1, 0, c, a0, a1, a2, a3, a4 }, q[8];
+	sys(S_WRITE, rp, (long)r, sizeof r, 0, 0, 0);
+	if (!readall(rq, q, sizeof q) || q[0] != 0xffffffffu) {
+		put("dual_arm_host: no answer to an ask\n");
+		sys(S_EXIT, 1, 0, 0, 0, 0, 0);
+	}
+	return q[2];
+}
 
 static const A68Env env = { 2, MAC_SIZE, t_log, t_micros, t_mac_ptr, t_ask };
 
@@ -100,8 +114,8 @@ static __attribute__((noinline)) uint64_t call(uint32_t *q, int32_t *st)
 
 static int hmain(char **argv)
 {
-	long fd = sys(S_OPENAT, -100, (long)argv[1], 2, 0, 0, 0), rq, rp;
-	uint32_t q[8], r[4];
+	long fd = sys(S_OPENAT, -100, (long)argv[1], 2, 0, 0, 0);
+	uint32_t q[8], r[8] = { 0 };
 	if (fd < 0) { put("dual_arm_host: no shared file\n"); return 1; }
 	/* as on Aurora68, the Mac's memory at the Mac's own addresses: MAP_SHARED | MAP_FIXED at MAC_BASE */
 	mac = (uint8_t *)sys(S_MMAP, MAC_BASE, MAC_SIZE, 3, 1 | 0x10, fd, 0);
@@ -112,7 +126,7 @@ static int hmain(char **argv)
 	while (readall(rq, q, sizeof q)) {
 		int32_t st;
 		uint64_t res = call(q, &st);
-		r[0] = (uint32_t)st; r[1] = (uint32_t)(res >> 32); r[2] = (uint32_t)res; r[3] = 0;
+		r[0] = (uint32_t)st; r[1] = (uint32_t)(res >> 32); r[2] = (uint32_t)res;
 		sys(S_WRITE, rp, (long)r, sizeof r, 0, 0, 0);
 	}
 	return 0;

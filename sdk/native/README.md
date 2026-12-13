@@ -1,5 +1,10 @@
 # Native ARM code from the Mac (sdk/native)
 
+Aurora68 Native SDK 1.1 (`VERSION`; `A68_SDK_VERSION` in `a68ask.h`, `mkdual.py --version`). New in 1.1: a C
+library for the ARM half (`--libc`: stdio with files through the Mac, malloc, printf, math.h), calls that ask the
+Mac along the way, and Aurora68 Life, an example of a frame loop. 1.0 was the first kit: native calls and
+`mkdual.py` with `--arm-only`.
+
 A classic Mac OS program on Aurora68 can hand work to the Pi's ARM core: its own C code, compiled for
 AArch64, called like a Toolbox routine. Aurora68 Native Demo (`mac/native/`) draws the same Mandelbrot set on
 both, zooms into it, takes a tour of seven places, and times each: in QEMU the ARM half is four to eight times
@@ -24,6 +29,8 @@ Mac's emulation. The worst a broken image can do is spoil the Mac memory it was 
 | `a68arm_rt.c` | `memcpy`, `memset`, `memmove`, `memcmp`: the library routines GCC calls by itself |
 | `mkblob.py` | The linked ELF as an ARM image (and, with `--c`, as a C array to put in a program) |
 | `a68dual.h`, `mkdual.py` | One C source for both: the ARM half and the 68k half made from it, and the calls that choose (below) |
+| `libc/` | The C library for the ARM half (`mkdual.py --libc`, below): `a68libc.c`, `a68math.c`, `a68setjmp.S`, `include/` |
+| `a68ask.h`, `a68serve.h` | The library's asks (files, memory), and the Mac side that answers them, header only |
 
 The **Aurora68 Native** extension must be in the System Folder: at startup it checks that the kernel offers
 native calls and installs the Gestalt selector `'a68n'`. Without it (or on another Mac, in Classic Mode, or
@@ -178,8 +185,10 @@ Everything else is the same: the source, the rules below, the calls. An ARM-only
 - Each pointer says how much it points at, `A68_LEN(count)` or `A68_BYTES(bytes)`, from the other parameters. The
   ARM half checks the whole range is the Mac's RAM; if it is not (a ROM table, a NuBus screen), that one call runs
   on the 68k. A null pointer stays null.
-- No Toolbox calls, no library but `memcpy`, `memset`, `memmove` and `memcmp`, no state kept in statics between
-  calls (each half has its own).
+- No Toolbox calls, and no library but `memcpy`, `memset`, `memmove` and `memcmp` unless you build with `--libc`
+  (below). No state kept in statics between calls in a dual build (each half has its own).
+- `char *` and `const char *` parameters are allowed for strings and bytes (a `char` is a byte on both sides, but
+  signed on the 68k and unsigned on the ARM: compare bytes above 127 as `uint8_t`).
 - Pointers are 64 bits on the ARM: `p[x - rowbytes]` with unsigned `x` and `rowbytes` wraps round to the right
   byte on the 68k but points 4 GB away on the ARM. Use `int32_t` indexes or a pointer to the row.
 - A Mac address kept inside a structure (a linked list's `next`, a table of buffers) is not checked: keep it as
@@ -201,6 +210,51 @@ Aurora68 Dual Example (`dualdemo.c`, `make -C mac dual`), which runs each routin
 `qemu-aarch64_be`, sharing a file as the Mac's RAM, and checks that every routine gives the same answer both ways,
 with and without Aurora68 Native.
 
+## The C library (`--libc`)
+
+```bash
+python3 sdk/native/mkdual.py engine.c -o build/ --arm-only --libc
+```
+
+With `--libc` the ARM half is compiled against `libc/include` and linked with the SDK's C library, so code
+written for a normal C library mostly builds as it is: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<math.h>`,
+`<ctype.h>`, `<setjmp.h>`, `<assert.h>`, `<errno.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`; and from GCC itself
+`<stdint.h>`, `<stddef.h>`, `<stdarg.h>`, `<stdbool.h>`, `<limits.h>`, `<float.h>`. It works in dual builds too
+(the 68k half then uses the Mac compiler's own library), but it is meant for `--arm-only`, where the globals last.
+
+| | What the library does |
+|---|---|
+| Files | `fopen`... `fclose`, `fread`, `fwrite`, `fseek`, `fgets`, `fprintf`, `fscanf`, `remove`, and `open`/`read`/`write` over them. Each read or write of the disk is an ask: the call stops, the Mac half (`a68serve.h`, which `mkdual.py --libc` puts in `NAME_dual.c`) does it with the File Manager, and the call goes on. Paths are from the program's folder: `"data/level1.txt"`, `"../x"`, or a Mac path `":Data:level1"`, `"Disk:Folder:file"`. Text mode (no `"b"`) turns the Mac's CR line ends into `'\n'` and back, as Mac compilers do; new text files are SimpleText documents. |
+| Memory | `malloc`, `calloc`, `realloc`, `free`: a 64 KB pool in the image first, then 256 KB blocks asked of the Mac's Memory Manager, from the program's own heap. Give the program a partition that big. Everything is freed by `NAME_dual_stop()`. |
+| Output | `printf`, `puts`, `stdout` and `stderr` go to the Pi's log a line at a time (Aurora68 Log shows it). `stdin` is always at its end. |
+| Numbers, strings | `printf`/`scanf` with floating point, `strtod`, `strtol`, `qsort`, `bsearch`, `rand`, `strtok`, `strdup`, and the usual `str*`/`mem*`. |
+| Maths | `sin`... `atan2`, `exp`, `log`, `pow`, `fmod`, `frexp`/`ldexp` and the rest, to double precision (`test/dual_test.sh` compares them with the 68k's own library), and the `float` versions (`sinf`...). |
+| Time | `clock()`: microseconds since the Pi started (`CLOCKS_PER_SEC` is 1000000). There is no date. |
+| Ends | `exit`, `abort` and a failed `assert` end the call as a crash would, with the reason in the Pi's log. |
+
+Not there: threads, sockets, signals, locales, wide characters, `time()` and dates, `system()`. `a68_env()` gives
+the kernel's `A68Env` during a call (the log, `micros`, `mac_ptr`), so the code can also ask the Mac things of its
+own: `a68_ask(a68_env(), code, ...)` on the ARM, answered on the Mac by the function given to
+`NAME_dual_on_ask()` (any code the library does not use, that is, not `'A6..'`).
+
+Each part of a call between two asks has its own time limit (2 seconds), so a call that reads a big file is not
+stopped. The asks need the kernel with calls that ask (the 1.1 kit's); with an older kernel the library still
+works but files cannot be opened and memory stops at the 64 KB pool.
+
+## A frame loop
+
+For a game, an emulator or any program that redraws all the time, the Mac half is the event loop and the ARM
+half does one frame per call. `examples/life/` is Aurora68 Life (`make -C mac life`), Conway's Game of Life:
+
+- `life.h`: the frame both halves read, fixed-size fields only. In: the picture's address (an `a68_addr`), its
+  size, the keys typed since the last frame, the mouse. Out: a status line and some numbers.
+- `life.c` (`mkdual.py life.c -o build/ --arm-only --libc`): `life_frame()` keeps the world in its globals,
+  reads the keys and the mouse, runs a generation, and draws into the Mac's 1-bit buffer. `s` and `l` save and
+  load "Life Pattern" next to the program with `fopen` and `fprintf`, and `printf` goes to the Pi's log.
+- `lifedemo.c`: the window, the menus, and on every pass of the event loop with no event, one `life_frame()`
+  and a `CopyBits` of the buffer to the window. A 1-bit picture works on every screen; a game would draw in the
+  screen's depth (Aurora68 Quake does, in the Mac Quake source).
+
 ## How it works
 
 `psmac_native.h` in the kernel is the reference. The kernel leaves one page of the slot-9 window
@@ -217,5 +271,10 @@ call. Code may only run in the arena (every other part of the page tables is mar
 the watchdog on core 2 can stop any loop by marking the arena not executable as well. docs/08 items 192 and 193
 have the details and what was tested.
 
+Calls can also ask (`a68_ask`, `A68NativeStart`/`A68NativeResume` in `a68native.h`): the ARM code stops with a
+code and five arguments, the call returns `a68nAsks` to the Mac, which does the work and resumes the ARM code
+where it stopped, its registers and stack as they were. The C library's files and memory work that way.
+
 Later stages, not done yet: calls that run on another core while the 68k goes on (core 1 or core 3, with a
-completion the Mac can poll or wait on), and an ARM side that can call back into Mac routines.
+completion the Mac can poll or wait on), memory of its own on the Pi for big images (the arena is 4 MB), and
+sockets for the ARM side through the Mac's TCP/IP.

@@ -421,6 +421,24 @@ $(B)/dual/dualdemo.elf: $(C_KIT) $(B)/dual/dualdemo.o $(B)/dual/filters_dual.o c
 $(B)/Aurora68-DualExample.bin: $(B)/dual/dualdemo.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Dual Example" --creator A68X --size 1536 --icons accel -o $@
 dual: $(B)/Aurora68-DualExample.bin
+# ---- Aurora68 Life (sdk/native/examples/life): a frame loop on the ARM core only, with the SDK's C library
+# (mkdual.py --arm-only --libc): the 68k passes keys and the mouse, the ARM draws the picture and reads and writes files.
+LIFEEX = $(SDKN)/examples/life
+SDK_LIBC = $(wildcard $(SDKN)/libc/*.c $(SDKN)/libc/*.S $(SDKN)/libc/include/*.h) $(SDKN)/a68ask.h $(SDKN)/a68serve.h
+$(B)/life/life_dual.c $(B)/life/life_dual.h $(B)/life/life_armc.h: $(LIFEEX)/life.c $(LIFEEX)/life.h $(SDKN)/mkdual.py \
+        $(SDKN)/a68dual.h $(SDKN)/a68arm.h $(SDKN)/a68arm_rt.c $(SDKN)/a68arm.ld $(SDKN)/mkblob.py $(SDK_LIBC)
+	$(PY) $(SDKN)/mkdual.py $< -o $(B)/life --arm-only --libc
+$(B)/life/life_dual.o: $(B)/life/life_dual.c $(B)/life/life_armc.h $(SDKN)/a68native.h $(SDKN)/a68serve.h
+	$(CC) $(CFLAGS) -Wno-unused-function -I$(SDKN) -I$(B)/life -I$(LIFEEX) -c -o $@ $<
+$(B)/life/lifedemo.o: $(LIFEEX)/lifedemo.c $(LIFEEX)/life.h $(B)/life/life_dual.h c/toolbox.h $(B)/toolbox_gen.h
+	$(CC) $(CFLAGS) -I$(SDKN) -I$(B)/life -I$(LIFEEX) -c -o $@ $<
+$(B)/life/lifedemo.elf: $(C_KIT) $(B)/life/lifedemo.o $(B)/life/life_dual.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/life/lifedemo.o \
+	    $(B)/life/life_dual.o $(LIBGCC)
+$(B)/Aurora68-Life.bin: $(B)/life/lifedemo.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Life" --creator A68L --size 1024 --icons accel -o $@
+life: $(B)/Aurora68-Life.bin
+.PHONY: life
 # mkdual.py end to end on Linux: the 68k half under qemu-m68k, the ARM half under qemu-aarch64_be
 dual-test:
 	$(SDKN)/test/dual_test.sh $(B)/dual-test

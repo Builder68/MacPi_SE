@@ -11,12 +11,16 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#ifdef A68_TEST_LIBC
+#include "libtest_dual.c"
+#else
 #include "filters_dual.c"
+#endif
 
 #define MAC_BASE 0x20000000UL
 #define MAC_SIZE (16UL << 20)
 
-static int rq = -1, rp = -1, present = 1, calls_arm;
+static int rq = -1, rp = -1, present = 1, calls_arm, resumes;
 static unsigned char *mac, *mac_next;
 static int fails;
 
@@ -27,9 +31,13 @@ unsigned long a68n_test_page(void)
 
 short a68n_test_do(A68NBlock *b)
 {
-	unsigned long q[8], r[4];
+	unsigned long q[8], r[8];
 	short i;
 	switch (b->op) {
+	case a68nOpResume:
+		q[0] = 0xFFFFFFFFUL; q[1] = 1; q[2] = b->arg[0];
+		for (i = 3; i < 8; i++) q[i] = 0;
+		goto send;
 	case a68nOpInfo: b->arg[0] = 3; b->resultLo = 1; return b->status = a68nOK;
 	case a68nOpLoad: b->handle = 7; return b->status = a68nOK;
 	case a68nOpFree: return b->status = b->handle == 7 ? a68nOK : a68nErrHandle;
@@ -38,12 +46,17 @@ short a68n_test_do(A68NBlock *b)
 			return b->status = a68nErrHandle;
 		q[0] = b->sel; q[1] = 6;
 		for (i = 0; i < 6; i++) q[2 + i] = b->arg[i];
+	send:
 		if (write(rq, q, sizeof q) != sizeof q || read(rp, r, sizeof r) != sizeof r) {
 			fprintf(stderr, "dual_mac_test: the ARM half is gone\n");
 			exit(2);
 		}
-		calls_arm++;
+		if (b->op == a68nOpCall)
+			calls_arm++;
+		else
+			resumes++;
 		b->resultHi = r[1]; b->resultLo = r[2];
+		for (i = 0; i < 5; i++) b->arg[i] = r[3 + i];
 		return b->status = (short)(long)r[0];
 	}
 	return b->status = a68nErrOp;
@@ -68,7 +81,78 @@ static void check(const char *what, int ok)
 #define NS 5000
 static unsigned char outside[4096];        /* in the 68k program's own data: not the shared Mac RAM */
 
-#ifdef A68_TEST_ARM_ONLY
+#if defined(A68_TEST_LIBC)
+#include <math.h>
+/* mkdual.py --libc --arm-only on test/libtest.c: the C library's asks answered by a68serve.h (its POSIX side) */
+static int newptrs;
+
+void *a68s_test_newptr(unsigned long size)
+{
+	newptrs++;
+	return mac_alloc(size);
+}
+
+static double mathref(int which, double x)
+{
+	switch (which) {
+	case 0: return sin(x);
+	case 1: return cos(x);
+	case 2: return exp(x);
+	case 3: return log(x);
+	case 4: return pow(x, 1.7);
+	case 5: return atan2(x, 0.3);
+	case 6: return x - 0.7 * (double)(long)(x / 0.7);
+	case 7: return asin(x / 4);
+	case 8: return tanh(x);
+	case 9: return log10(x);
+	case 10: return 0;
+	case 11: { char b[40]; snprintf(b, sizeof b, "%.6g", x); return strtod(b, NULL); }
+	}
+	return 0;
+}
+
+static void run(const char *how)
+{
+	char *note = mac_alloc(100), line[120];
+	unsigned char raw[64];
+	static const double xs[] = { 0.3, 1.7, 2.9, 7.25, -0.8, 123.456 };
+	uint32_t r;
+	size_t k;
+	int w, i, worst = -1;
+	double err = 0;
+	FILE *f;
+	(void)how;
+	check("libc: the routines run on the ARM", libtest_dual_mode() == a68DualArm);
+	r = lt_files(note, 100);
+	snprintf(line, sizeof line, "libc: files through the asks (failed step: %u)", (unsigned)r);
+	check(line, r == 0);
+	check("libc: snprintf and strerror on the ARM", !strcmp(note, "files ok, 49 bytes, no such file"));
+	f = fopen("lt_out.txt", "rb");
+	k = f ? fread(raw, 1, sizeof raw, f) : 0;
+	if (f) fclose(f);
+	check("libc: the text file on the Mac's side has CR line ends", k == 49 && raw[12] == '\r' && !memchr(raw, '\n', k));
+	r = lt_memory(300, 7);
+	snprintf(line, sizeof line, "libc: malloc, realloc, qsort, strings (failed step: %u)", (unsigned)r);
+	check(line, r == 0);
+	check("libc: memory came from the Mac (box + blocks)", newptrs >= 3);
+	for (w = 0; w < 12; w++)
+		for (i = 0; i < 6; i++) {
+			double x = xs[i], a, b, e;
+			if ((w == 3 || w == 4 || w == 9) && x <= 0)
+				continue;
+			a = lt_math((uint32_t)w, x);
+			b = mathref(w, x);
+			e = fabs(a - b) / (fabs(b) > 1 ? fabs(b) : 1);
+			if (e > err) err = e, worst = w;
+		}
+	snprintf(line, sizeof line, "libc: maths agrees with the 68k's (worst %.1e, function %d)", err, worst);
+	check(line, err < 1e-12);
+	check("libc: globals last between calls", lt_calls() == 1 && lt_calls() == 2);
+	check("libc: the asks were answered with Resume", resumes > 10);
+	libtest_dual_stop();
+	remove("lt_out.txt");
+}
+#elif defined(A68_TEST_ARM_ONLY)
 /* mkdual.py --arm-only: the ARM core or nothing */
 static void run(const char *how)
 {

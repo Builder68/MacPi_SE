@@ -2,11 +2,16 @@
 # mkdual.py - one C source, two builds: ARM when Aurora68 Native is there, 68k otherwise (a68dual.h,
 # sdk/native/README.md "One source for both"). MPL-2.0.
 #
-#   mkdual.py filters.c -o build/ [--arm-only] [-I DIR] [-D NAME[=VALUE]] [--include HEADER] [--name NAME] [--no-build]
+#   mkdual.py filters.c -o build/ [--arm-only] [--libc] [-I DIR] [-D NAME[=VALUE]] [--include HEADER] [--name NAME]
+#             [--no-build]
 #
 # --arm-only leaves out the 68k copy: for routines that are no use at a 68k's speed (the Mac half is smaller and
 # the source need not build for the 68k). Without the ARM core they then do nothing, and NAME_dual_mode() answers
 # a68DualNone, so the program can say it needs Aurora68 Native.
+#
+# --libc gives the ARM half the SDK's C library (libc/: stdio with files through the Mac, malloc, printf to the
+# Pi's log, math.h...): the Mac half then answers its asks with a68serve.h, and NAME_dual_on_ask() lets the program
+# answer asks of its own.
 #
 # Reads the routines marked A68_DUAL in filters.c and writes, in the output folder:
 #   filters_dual.h   for the Mac program: the routines' prototypes and filters_dual_stop/_mode/_use/_error
@@ -23,6 +28,8 @@ import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+LIBC = os.path.join(HERE, "libc")
+VERSION = open(os.path.join(HERE, "VERSION")).read().strip()
 
 # the scalar types a marked routine may take or give: (32-bit words, signed, kind)
 SCALARS = {
@@ -114,12 +121,14 @@ def parse_type(tytext, where, what, allow_typedefs):
     if not base:
         fail("%s: no type" % what, where)
     for w in base:
+        if stars and base in (["char"], ["unsigned", "char"], ["signed", "char"]):
+            break               # a string or bytes: char is a byte on both sides
         if w in FORBIDDEN:
             fail("%s: '%s' is not the same size in both halves; use int32_t, uint16_t, ... (a68dual.h)" % (what, w),
                  where)
     if stars:
         b = " ".join(base)
-        if b in SCALARS or b == "void":
+        if b in SCALARS or b == "void" or b in ("char", "unsigned char", "signed char"):
             pass
         elif len(base) == 2 and base[0] == "struct":
             pass
@@ -235,11 +244,13 @@ def signature(routines):
     return zlib.crc32(s.encode()) & 0xffffffff
 
 
-def gen_arm(base, src, routines, sig, includes, arm_only=False):
+def gen_arm(base, src, routines, sig, includes, arm_only=False, libc=False):
     o = []
     o.append("/* %s_arm.c - made by sdk/native/mkdual.py from %s: do not edit. The ARM half's dispatcher. */\n"
              % (base, src))
     o.append('#include "a68arm.h"\n#include "a68dual.h"\n')
+    if libc:
+        o.append('#include "a68libc.h"\n')
     for h in includes:
         o.append('#include "%s"\n' % h)
     o.append('#include "%s"\n\n' % src)
@@ -251,7 +262,10 @@ def gen_arm(base, src, routines, sig, includes, arm_only=False):
              % ("not done" if arm_only else "the 68k does this call"))
     o.append("\t\t         fn, arg, addr, (uint32_t)(len > 0xffffffffu ? 0xffffffffu : len));\n")
     o.append("\t\t__builtin_trap();\n\t}\n\treturn p;\n}\n\n")
-    o.append("A68_MAIN(a68d_env, a68d_sel, a68d_a)\n{\n\tswitch (a68d_sel) {\n")
+    o.append("A68_MAIN(a68d_env, a68d_sel, a68d_a)\n{\n")
+    if libc:
+        o.append("\ta68libc_enter(a68d_env);\t/* the C library's asks and log */\n")
+    o.append("\tswitch (a68d_sel) {\n")
     o.append("\tcase 0:\n\t\treturn ((uint64_t)0x%08xu << 32) | 0x%08xu;\n" % (MAGIC, sig))
     for i, r in enumerate(routines):
         o.append("\tcase %d: {\t\t/* %s */\n" % (i + 1, proto(r)))
@@ -304,7 +318,7 @@ def struct_decls(routines):
     return "".join("%s;\n" % s for s in seen)
 
 
-def gen_header(base, src, routines, includes, arm_only=False):
+def gen_header(base, src, routines, includes, arm_only=False, libc=False):
     g = re.sub(r"\W", "_", base).upper() + "_DUAL_H"
     o = ["/* %s_dual.h - made by sdk/native/mkdual.py%s from %s: do not edit.\n" % (base, " --arm-only" if arm_only else "", src),
          (" * The routines run on the Pi's ARM core only: without Aurora68 Native they do nothing (check\n"
@@ -329,24 +343,66 @@ def gen_header(base, src, routines, includes, arm_only=False):
     o.append("void %s_dual_use(short how);\n" % base)
     o.append("/* the last A68Native error (a68native.h: a68nErrNone when there is no Aurora68 Native), 0 if none */\n")
     o.append("short %s_dual_error(void);\n" % base)
-    o.append("/* frees the ARM half on the Pi: call it before the program quits */\n")
+    if libc:
+        o.append("/* answers the ARM half's own asks (a68_ask(a68_env(), code, ...)), the codes not the C library's; fn gets the\n")
+        o.append("   code and the five arguments and returns the answer */\n")
+        o.append("void %s_dual_on_ask(unsigned long (*fn)(unsigned long code, const unsigned long *args));\n" % base)
+    o.append("/* frees the ARM half on the Pi%s: call it before the program quits */\n"
+             % (", and the files and memory its C library had" if libc else ""))
     o.append("void %s_dual_stop(void);\n" % base)
     o.append("\n#endif\n")
     return "".join(o)
 
 
-def gen_mac(base, src, routines, sig, arm_only=False):
+CALL_PLAIN = """\tst = A68NativeCallv(%(b)s_h, sel, args, n, hi, lo, 0);
+"""
+CALL_LIBC = """\t{
+\t\tA68NBlock b;
+\t\tst = A68NativeStart(&b, %(b)s_h, sel, args, n);
+\t\twhile (st == a68nAsks)
+\t\t\tst = A68NativeResume(&b, %(b)s_answer(b.resultLo, b.arg));
+\t\t*hi = b.resultHi;
+\t\t*lo = b.resultLo;
+\t}
+"""
+SERVE_LIBC = """static A68Serve %(b)s_srv;
+static unsigned long (*%(b)s_onask)(unsigned long code, const unsigned long *args);
+
+/* the ARM half asks: its C library's files and memory (a68serve.h), else the program's own asks */
+static unsigned long %(b)s_answer(unsigned long code, const unsigned long *args)
+{
+\tshort mine;
+\tunsigned long r = A68ServeAsk(&%(b)s_srv, code, args, &mine);
+\tif (!mine && %(b)s_onask)
+\t\tr = %(b)s_onask(code, args);
+\treturn r;
+}
+
+void %(b)s_dual_on_ask(unsigned long (*fn)(unsigned long code, const unsigned long *args))
+{
+\t%(b)s_onask = fn;
+}
+
+"""
+
+
+def gen_mac(base, src, routines, sig, arm_only=False, libc=False):
     b = base
     if arm_only:
         o = ["/* %s_dual.c - made by sdk/native/mkdual.py --arm-only from %s: do not edit.\n" % (b, src),
              " * The Mac half: the ARM half as a C array, and for each routine a function that calls it on the ARM core.\n",
              " * There is no 68k copy: without the ARM core the routines do nothing and return 0. */\n",
              '#include "a68native.h"\n#include "%s_dual.h"\n#include "%s_armc.h"\n' % (b, b)]
+        if libc:
+            o.append('#include "a68serve.h"\n')
     else:
         o = ["/* %s_dual.c - made by sdk/native/mkdual.py from %s: do not edit.\n" % (b, src),
              " * The Mac half: %s compiled for the 68k (its routines renamed *_68k), the ARM half as a C array, and\n" % src,
              " * for each routine a function that calls the ARM core when it can and the 68k when it cannot. */\n",
-             '#include "a68native.h"\n#include "%s_dual.h"\n#include "%s_armc.h"\n\n' % (b, b)]
+             '#include "a68native.h"\n#include "%s_dual.h"\n#include "%s_armc.h"\n' % (b, b)]
+        if libc:
+            o.append('#include "a68serve.h"\n')
+        o.append("\n")
         for r in routines:
             o.append("#define %s %s_68k\n" % (r["name"], r["name"]))
         o.append('#include "%s"\n' % src)
@@ -358,7 +414,7 @@ static A68NHandle %(b)s_h;
 static short %(b)s_mode, %(b)s_want, %(b)s_err;
 static unsigned char %(b)s_faults[%(n)d];    /* each routine's faults in a row: at 8 %(faultnote)s */
 
-static void %(b)s_start(void)
+%(servecode)sstatic void %(b)s_start(void)
 {
 \tunsigned long hi = 0, lo = 0;
 \tshort err = a68nErrNone;
@@ -392,8 +448,7 @@ static short %(b)s_call(unsigned long sel, const unsigned long *args, short n, u
 \t\t%(b)s_start();
 \tif (%(b)s_mode != a68DualArm || %(b)s_faults[sel] >= 8)
 \t\treturn 0;
-\tst = A68NativeCallv(%(b)s_h, sel, args, n, hi, lo, 0);
-\tif (st == a68nOK) {
+%(callcode)s\tif (st == a68nOK) {
 \t\t%(b)s_faults[sel] = 0;
 \t\treturn 1;
 \t}
@@ -419,7 +474,7 @@ void %(b)s_dual_stop(void)
 {
 \tif (%(b)s_h)
 \t\tA68NativeFree(%(b)s_h);
-\t%(b)s_h = 0;
+%(stopcode)s\t%(b)s_h = 0;
 \t%(b)s_mode = 0;
 \tmemset(%(b)s_faults, 0, sizeof %(b)s_faults);
 }
@@ -435,12 +490,15 @@ short %(b)s_dual_error(void)
 \treturn %(b)s_err;
 }
 """ % {"b": b, "magic": MAGIC, "sig": sig, "src": src, "n": len(routines) + 1, "other": other,
-       "faultnote": "it is not tried again" if arm_only else "it stays on the 68k"})
+       "faultnote": "it is not tried again" if arm_only else "it stays on the 68k",
+       "callcode": (CALL_LIBC if libc else CALL_PLAIN) % {"b": b},
+       "stopcode": "\tA68ServeEnd(&%s_srv);\n" % b if libc else "",
+       "servecode": SERVE_LIBC % {"b": b} if libc else ""})
     for i, r in enumerate(routines):
         o.append("\n%s\n{\n" % proto(r))
         ps = r["params"]
         need_u = any(not p.ptr and SCALARS[p.scalar][2] in ("float", "double") for p in ps)
-        o.append("\tunsigned long a68d_a[%d], a68d_hi = 0, a68d_lo = 0;\n" % max(1, r["words"]))
+        o.append("\tunsigned long a68d_a[%d]%s, a68d_hi = 0, a68d_lo = 0;\n" % (max(1, r["words"]), "" if r["words"] else " = { 0 }"))
         rk = SCALARS.get(r["ret"])
         if rk and rk[2] == "float":
             o.append("\tunion { unsigned long u; float f; } a68d_r;\n")
@@ -511,6 +569,9 @@ def main():
     ap.add_argument("--no-build", action="store_true", help="only write the C files")
     ap.add_argument("--arm-only", action="store_true",
                     help="no 68k copy: the routines run on the ARM core or not at all (NAME_dual_mode() says which)")
+    ap.add_argument("--libc", action="store_true",
+                    help="the SDK's C library for the ARM half (libc/: stdio through the Mac, malloc, printf to the Pi's log)")
+    ap.add_argument("--version", action="version", version="Aurora68 Native SDK " + VERSION)
     ap.add_argument("--cc", default=os.environ.get("ARMCC", "aarch64-linux-gnu-gcc"))
     ap.add_argument("--ld", default=os.environ.get("ARMLD", "aarch64-linux-gnu-ld"))
     a = ap.parse_args()
@@ -523,9 +584,9 @@ def main():
     sig = signature(routines)
     os.makedirs(a.out, exist_ok=True)
     files = {
-        base + "_arm.c": gen_arm(base, src, routines, sig, a.include, a.arm_only),
-        base + "_dual.h": gen_header(base, src, routines, a.include, a.arm_only),
-        base + "_dual.c": gen_mac(base, src, routines, sig, a.arm_only),
+        base + "_arm.c": gen_arm(base, src, routines, sig, a.include, a.arm_only, a.libc),
+        base + "_dual.h": gen_header(base, src, routines, a.include, a.arm_only, a.libc),
+        base + "_dual.c": gen_mac(base, src, routines, sig, a.arm_only, a.libc),
     }
     for fn, text in files.items():
         p = os.path.join(a.out, fn)
@@ -538,17 +599,25 @@ def main():
                  "-mcmodel=small", "-mno-outline-atomics", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
                  "-fno-unwind-tables", "-fno-math-errno", "-Wall", "-Wno-unused-parameter", "-Wno-unused-function",
                  "-I" + HERE, "-I" + srcdir, "-I" + a.out]
+        if a.libc:
+            flags.append("-I" + os.path.join(LIBC, "include"))
         flags += ["-I" + d for d in a.incdirs] + ["-D" + d for d in a.defines]
+        objs = [o(base + "_arm.o"), o("a68arm_rt.o")]
         run([a.cc] + flags + ["-c", "-o", o(base + "_arm.o"), o(base + "_arm.c")])
-        run([a.cc] + flags + ["-fno-builtin", "-fno-tree-loop-distribute-patterns", "-c", "-o", o("a68arm_rt.o"),
-                              os.path.join(HERE, "a68arm_rt.c")])
+        lib = ["-fno-builtin", "-fno-tree-loop-distribute-patterns"]
+        run([a.cc] + flags + lib + ["-c", "-o", o("a68arm_rt.o"), os.path.join(HERE, "a68arm_rt.c")])
+        if a.libc:
+            for f in ("a68libc.c", "a68math.c", "a68setjmp.S"):
+                obj = o(os.path.splitext(f)[0] + ".o")
+                run([a.cc] + flags + lib + ["-c", "-o", obj, os.path.join(LIBC, f)])
+                objs.append(obj)
         run([a.ld, "-EB", "-T", os.path.join(HERE, "a68arm.ld"), "--emit-relocs", "--no-warn-rwx-segments",
-             "-o", o(base + "_arm.elf"), o(base + "_arm.o"), o("a68arm_rt.o")])
+             "-o", o(base + "_arm.elf")] + objs)
         run([sys.executable, os.path.join(HERE, "mkblob.py"), o(base + "_arm.elf"), "-o", o(base + "_arm.armc"),
              "--c", base + "_armc", o(base + "_armc.h")])
     print("mkdual.py: %s: %d routine%s (%s)%s; compile %s_dual.c into the Mac program instead of %s"
           % (src, len(routines), "" if len(routines) == 1 else "s", ", ".join(r["name"] for r in routines),
-             ", ARM only" if a.arm_only else "", os.path.join(a.out, base), src))
+             (", ARM only" if a.arm_only else "") + (", with the C library" if a.libc else ""), os.path.join(a.out, base), src))
 
 
 if __name__ == "__main__":
