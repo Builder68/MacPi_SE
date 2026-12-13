@@ -1,0 +1,6 @@
+# Aurora68 Quake's calls beyond c/traps.txt (Inside Macintosh I and V), for its own glue in build/qk/
+AA45 p NewCWindow(void *storage:l, const Rect *bounds:l, const unsigned char *title:l, int visible:b, int procID:w, void *behind:l, int goAway:b, long refCon:l)
+AA28 l GetCTSeed()
+A852 - HideCursor()
+A853 - ShowCursor()
+A974 b Button()

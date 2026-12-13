@@ -204,3 +204,10 @@ mac/build/memcost_test
 mac/build/memcost_test_*
 mac/build/pcplace_test
 mac/build/scc_clock_test
+# Aurora68 Quake (mac/quake): the ARM image's objects, the Mac half's trap glue, the test harness
+mac/build/quake/
+mac/build/qk/
+mac/build/quake_traps.txt
+mac/build/qhost
+mac/build/qhost.o
+mac/build/qlog.txt

@@ -345,6 +345,66 @@ $(B)/Aurora68-NativeDemo.bin: $(B)/native/demo.elf ../tools/mac/elf2app.py ../to
 native: $(B)/Aurora68-Native.bin $(B)/Aurora68-NativeDemo.bin
 .PHONY: native
 
+# ---- Aurora68 Quake (mac/quake/README.md): id Software's Quake (GPL-2.0-or-later) as a native ARM image, with its
+# own little C library (quake/arm/) in place of libc, and a 68k front end (quake/quake.c) that carries the image.
+# Not in "all": it is built with "make quake". quake/test/run.sh runs the image under qemu-aarch64_be.
+QK_ENGINE = $(wildcard quake/engine/*.c)
+QK_ARMSRC = quake/arm/quake_arm.c quake/arm/qlibc.c quake/arm/qmath.c
+QK_OBJS   = $(patsubst quake/engine/%.c,$(B)/quake/%.o,$(QK_ENGINE)) $(patsubst quake/arm/%.c,$(B)/quake/%.o,$(QK_ARMSRC)) \
+            $(B)/quake/qsetjmp.o $(B)/native/a68arm_rt.o
+QK_GCCINC = $(shell $(ARMCC) -print-file-name=include)
+QK_FLAGS  = -mbig-endian -march=armv8-a -O2 -std=gnu89 -ffreestanding -nostdinc -isystem $(QK_GCCINC) \
+            -Iquake/arm/include -Iquake/engine -fno-pic -fno-pie -mcmodel=small -mno-outline-atomics \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fcommon -fno-strict-aliasing \
+            -fno-aggressive-loop-optimizations -fno-math-errno -w
+QK_HDRS   = $(wildcard quake/engine/*.h) $(wildcard quake/arm/include/*.h) quake/arm/qarm.h quake/qmac.h $(SDKN)/a68arm.h
+$(B)/quake/%.o: quake/engine/%.c $(QK_HDRS)
+	@mkdir -p $(B)/quake
+	$(ARMCC) $(QK_FLAGS) -c -o $@ $<
+$(B)/quake/%.o: quake/arm/%.c $(QK_HDRS)
+	@mkdir -p $(B)/quake
+	$(ARMCC) $(QK_FLAGS) -c -o $@ $<
+$(B)/quake/qsetjmp.o: quake/arm/qsetjmp.S
+	@mkdir -p $(B)/quake
+	$(ARMCC) -mbig-endian -c -o $@ $<
+$(B)/quake/quake_arm.elf: $(QK_OBJS) $(SDKN)/a68arm.ld
+	$(ARMLD) -EB -T $(SDKN)/a68arm.ld --emit-relocs --no-warn-rwx-segments -o $@ $(QK_OBJS)
+$(B)/quake/quake_armc.h: $(B)/quake/quake_arm.elf $(SDKN)/mkblob.py
+	$(PY) $(SDKN)/mkblob.py $< -o $(B)/quake/quake.armc --private --c quake_armc $@
+# the front end's Toolbox list is c/traps.txt and quake/traps.txt, its glue in build/qk/
+$(B)/quake_traps.txt: c/traps.txt quake/traps.txt
+	@mkdir -p $(B)
+	cat c/traps.txt quake/traps.txt > $@
+$(B)/qk/toolbox_glue.s $(B)/qk/toolbox_gen.h: $(B)/quake_traps.txt ../tools/mac/mktraps.py
+	@mkdir -p $(B)/qk
+	$(PY) ../tools/mac/mktraps.py $< -s $(B)/qk/toolbox_glue.s -H $(B)/qk/toolbox_gen.h
+$(B)/qk/toolbox_glue.o: $(B)/qk/toolbox_glue.s
+	$(AS) -o $@ $<
+$(B)/qk/libc.o: c/libc.c c/toolbox.h $(B)/qk/toolbox_gen.h
+	$(CC) $(subst -I$(B),-I$(B)/qk,$(CFLAGS)) -c -o $@ $<
+$(B)/qk/fs.o: piplay/fs.s
+	@mkdir -p $(B)/qk
+	$(AS) -o $@ $<
+$(B)/qk/quake.o: quake/quake.c quake/qmac.h $(SDKN)/a68native.h $(B)/quake/quake_armc.h c/toolbox.h c/screens.h $(B)/qk/toolbox_gen.h
+	$(CC) $(subst -I$(B),-I$(B)/qk,$(CFLAGS)) -I$(B)/quake -c -o $@ $<
+QK_KIT = $(B)/crt0.o $(B)/qk/toolbox_glue.o $(B)/qk/libc.o $(B)/qk/fs.o
+$(B)/qk/quake.elf: $(QK_KIT) $(B)/qk/quake.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(QK_KIT) $(B)/qk/quake.o $(LIBGCC)
+# 40 MB: Quake's memory (24 MB of hunk and 8 MB of picture buffers), a 5 MB window picture, the program
+$(B)/Aurora68-Quake.bin: $(B)/qk/quake.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Quake" --creator A68Q --size 40960 --icons accel -o $@
+quake: $(B)/Aurora68-Quake.bin
+# the ARM image under qemu-aarch64_be with a fake kernel (quake/test/qhost.c); QDATA holds id1/pak0.pak
+$(B)/qhost: quake/test/qhost.c $(QK_OBJS) $(QK_HDRS)
+	$(ARMCC) -mbig-endian -march=armv8-a -O2 -std=gnu99 -ffreestanding -nostdinc -isystem $(QK_GCCINC) -Iquake/arm/include \
+	    -Iquake/engine -I$(SDKN) -Iquake -fno-pic -fno-pie -mno-outline-atomics -fno-stack-protector \
+	    -fno-asynchronous-unwind-tables -Wall -Wno-unused -c -o $(B)/qhost.o $<
+	$(ARMLD) -EB -static -o $@ $(B)/qhost.o $(QK_OBJS)
+quake-test: $(B)/qhost
+	@test -f "$(QDATA)/id1/pak0.pak" || { echo "quake-test: QDATA=dir with id1/pak0.pak, please"; exit 1; }
+	qemu-aarch64_be $(B)/qhost $(QDATA) 300 640 400 1 32 $(B)/qhost.ppm RESIZE=800x500
+.PHONY: quake quake-test
+
 $(B)/Aurora68-Log.bin: $(B)/pilog.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Log" --creator PILG --size 256 --icons log -o $@
 
