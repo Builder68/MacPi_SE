@@ -48,7 +48,10 @@ make app
 `tools/fetch-deps.sh` downloads NetSurf 3.11 (netsurf-all), BearSSL 0.6, zlib 1.3.1, libpng 1.6.43 and the IJG's
 jpeg 9f into `deps/` and checks each against its SHA-256. `make T=host` builds the Linux test program and the generated files. `make app` builds
 both engines and `build/mac/Aurora68-Browser.bin`, a MacBinary file. Copy it to the Mac (for example with
-`hcopy -m`); it wants a 24 MB partition (Get Info), and more makes long pages possible.
+`hcopy -m`); it wants a 24 MB partition (Get Info). The page's picture (4 bytes a pixel: 14 MB for a window
+filling a 2560 x 1440 screen) goes into System 7's temporary memory, outside the partition, and the engine's heap
+goes on there when the partition is full, so the Mac's free memory, not the partition, sets how big a window and how
+long a page can be. Before, a large window said "Not enough memory for the page's picture".
 
 ## Testing
 

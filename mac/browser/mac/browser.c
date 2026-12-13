@@ -30,6 +30,7 @@
 void *mac_NewPtr(long size), *mac_NewHandle(long size);
 void mac_DisposPtr(void *p), mac_DisposHandle(void *h), mac_HLock(void *h), mac_SetHandleSize(void *h, long size);
 long mac_FreeMem(void), mac_GetHandleSize(void *h), mac_Gestalt(long sel, long *resp);
+void *mac_TempNewHandle(long size);
 uint64_t nsb_engine_68k(const A68Env *env, uint32_t sel, uint32_t a0, uint32_t a1, uint32_t a2);
 
 #define M_APPLE 128
@@ -59,6 +60,7 @@ static Rect url_box, view_r;
 static struct nsb_frame *F;
 static struct A68AskBox *box;
 static unsigned char *pix;
+static void *pix_temp;              /* the picture's handle when it is in temporary memory */
 static long pix_cap;
 static short depth;                 /* 32 or 1: the picture's */
 static short mode, quit, front = 1, focus_url, url_edited, busy, failed;
@@ -137,6 +139,29 @@ static long utf8_to_mac(const char *s, unsigned char *out, long max)
 	return o;
 }
 
+/* ---- memory: the partition first for the engine, System 7's temporary memory when it is full ---------------- */
+
+/* temporary memory: outside the partition, from what the Mac has free (Process Manager, System 7) */
+static short temp_ok(void)
+{
+	static short known, ok;
+	long resp;
+	if (!known) {
+		known = 1;
+		ok = mac_Gestalt(0x6F732020L /* 'os  ' */, &resp) == 0 && (resp & (1L << 5) /* real temporary memory */);
+	}
+	return ok;
+}
+
+/* a locked block of temporary memory, or 0; *h its handle */
+static void *temp_block(long size, void **h)
+{
+	*h = temp_ok() ? mac_TempNewHandle(size) : 0;
+	if (!*h) return 0;
+	mac_HLock(*h);
+	return *(void **)*h;
+}
+
 /* ---- the asks ------------------------------------------------------------------------------------------ */
 
 static uint32_t serve(uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
@@ -146,10 +171,13 @@ static uint32_t serve(uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint
 	case A68ASK_BOX:
 		return (uint32_t)box;
 	case A68ASK_MEMORY: {
-		void *p;
-		if ((long)a0 <= 0 || mac_FreeMem() - (long)a0 < RESERVE)
+		void *p = 0, *h;
+		if ((long)a0 <= 0)
 			return A68ASK_FAIL;
-		p = mac_NewPtr((long)a0);
+		if (mac_FreeMem() - (long)a0 >= RESERVE)
+			p = mac_NewPtr((long)a0);
+		if (!p)
+			p = temp_block((long)a0, &h);           /* kept until the program quits */
 		if (!p) return A68ASK_FAIL;
 		mem_given += a0;
 		return (uint32_t)p;
@@ -225,16 +253,29 @@ static short screen_depth(void)
 
 static long rowbytes(void) { return depth == 32 ? view_w() * 4 : (view_w() + 15) / 16 * 2; }
 
+static void pixels_free(void)
+{
+	if (pix_temp) mac_DisposHandle(pix_temp);
+	else if (pix) mac_DisposPtr(pix);
+	pix = 0;
+	pix_temp = 0;
+	pix_cap = 0;
+}
+
+/* The picture: a 32-bit one is 4 bytes a pixel, 14 MB for a window filling a 2560 x 1440 screen, more than the
+   partition has beside the engine's heap. So it goes into System 7's temporary memory (outside the partition,
+   from what the Finder has free) when there is some, else into the partition. */
 static short pixels_fit(void)
 {
 	long need = rowbytes() * view_h();
 	if (need <= pix_cap && pix) return 1;
-	if (pix) mac_DisposPtr(pix);
-	pix = 0;
-	pix_cap = 0;
-	if (mac_FreeMem() - need < RESERVE) return 0;
-	pix = mac_NewPtr(need);
-	if (!pix) return 0;
+	pixels_free();
+	pix = temp_block(need, &pix_temp);
+	if (!pix) {
+		if (mac_FreeMem() - need < RESERVE) return 0;
+		pix = mac_NewPtr(need);
+		if (!pix) return 0;
+	}
 	pix_cap = need;
 	memset(pix, 0xFF, (unsigned long)need);
 	return 1;
@@ -457,12 +498,10 @@ static void frame(void)
 	if (failed) return;
 	if (d != depth) {
 		depth = d;
-		pix_cap = 0;
-		if (pix) mac_DisposPtr(pix);
-		pix = 0;
+		pixels_free();
 	}
 	if (!pixels_fit()) {
-		status_set("Not enough memory for the page's picture: make the window smaller, or give Aurora68 Browser more memory.");
+		status_set("Not enough memory for the page's picture: make the window smaller or quit another program.");
 		draw_status();
 		next_tick = now + 60;
 		return;

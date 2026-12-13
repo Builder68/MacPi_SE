@@ -86,6 +86,26 @@ mac_NewPtr:
 	move.l	%a0,%d0
 	rts
 
+| void *mac_TempNewHandle(long size): a handle in the Process Manager's temporary memory (System 7, outside the
+| program's partition), or NULL. TempNewHandle(size, VAR err): Handle is _OSDispatch with the selector word $001D
+| pushed last; the call pops its arguments and the selector and leaves the handle.
+	.globl	mac_TempNewHandle
+mac_TempNewHandle:
+	move.l	%d2,-(%sp)
+	subq.l	#2,%sp			| the error word
+	clr.l	-(%sp)			| room for the handle
+	move.l	14(%sp),-(%sp)		| size
+	pea	8(%sp)			| &err
+	move.w	#0x001D,-(%sp)
+	.short	0xA88F			| _OSDispatch
+	move.l	(%sp)+,%d0
+	tst.w	(%sp)+
+	beq.s	1f
+	moveq	#0,%d0
+1:	move.l	%d0,%a0
+	move.l	(%sp)+,%d2
+	rts
+
 | long mac_Gestalt(long selector, long *response)
 	.globl	mac_Gestalt
 mac_Gestalt:
