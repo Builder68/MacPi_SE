@@ -8984,3 +8984,62 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      (the same path as `mac.native=off`), THINK C or MPW builds of the header.
    - *Next stages:* calls on core 1 or core 3 while the 68k goes on (a completion word the Mac polls or a slot
      interrupt), and callbacks from the ARM code into Mac routines.
+193. **Native ARM calls, stage 2: a Mandelbrot explorer, and ARM code that cannot crash the Mac (13 December 2026).**
+   The owner asked for a fuller ARM Mandelbrot demo timed against the 68k with screenshots, and then for the calls to
+   be protected from crashing. Stage 1 (item 192) ran the image at EL1 inside the data abort's handler: a stray store
+   could overwrite the kernel or the JIT's code, a privileged instruction could change the core's state, and an
+   endless loop stopped the Mac for good.
+   - *The demo.* Aurora68 Native Demo sizes its picture to the main screen (up to 384 x 256, 3:2, a multiple of 32
+     wide; 304 x 202 on the SE's 512 x 342), shades the outside of the set in escape-time bands through a 4 x 4
+     ordered dither so that one-bit screens show the contours (`mandel.h`, still Q8.24 fixed point, so both
+     processors give the same bits), and hands the ARM code one 32-byte job (`struct mandel_job`) in the Mac's
+     memory. Click zooms two times at the point, Option-click zooms out; the steps grow with the zoom (64 + 40 per
+     doubling). View menu: run the 68k too (off for deep zooms), the whole set, a tour of seven places (it starts by
+     itself when the program's name has "Tour" in it), a call that faults, and Crash Tests. The 68k is timed with
+     `_Microseconds` (ticks before System 7), the ARM code by the kernel; each view's times go to the Pi's log.
+     The tour's places were chosen by rendering candidates on the PC with the same `mandel.h`: the first choice of
+     Elephant Valley sat by the cardioid's cusp, where points escape so slowly that the picture was all black.
+   - *Running at EL0.* The arena: `NATIVE_VA` 0xffffffd000000000, an L1 slot of TTBR1's half nothing else uses,
+     4 MiB of the kernel's heap (2 MiB aligned) mapped as images (EL0 read, write, execute), a 256 KiB stack (not
+     executable) with unmapped guard pages on both sides, and one read-only page holding `struct a68n_env` and four
+     stubs. The image limit drops from 16 MiB to 4. `a68n_enter` also keeps SP_EL0 and TPIDR_EL0, clears every
+     other register, and ERETs to the entry with SPSR 0x3c0 (EL0t, interrupts masked) and x30 the exit stub. The
+     stubs are `svc #0` (exit: the hook sends ELR to `a68n_back` at EL1h, x0 being the result), `svc #1` (log),
+     `svc #2` (micros), `svc #3` (mac_ptr). SYSHandler's hook now gets the context too, and takes every lower-EL
+     vector while an image runs, so nothing an image does reaches the core's data abort emulation (vector 0x400
+     passes the `(vector & 0x1ff) == 0` test). The kernel reads what the image points it at only after `AT S1E0R`
+     says EL0 could read it, and never from device memory for the log; the log's formatter is the kernel's own
+     (the `%d %i %u %x %X %o %p %c %s` conversions with flags, widths and `l`), takes the variadic arguments from x1-x7 and
+     then the image's stack, and allows 64 lines a call. `mac_ptr` returns the Mac's address itself, as EL0 sees the
+     68k's map; in 24-bit mode an address with flags in its top byte is tried without them when both translate to
+     the same page.
+   - *Where EL0 may run.* Many mappings of the kernel are EL0-executable as far as their own descriptors go (UXN 0,
+     and ARMv8.0 lets EL0 execute from EL1-only pages): the 68k's map, the JIT's read-only alias, the kernel's RAM.
+     Rather than change those mappings, every valid L1 descriptor of both halves but the arena's gets UXNTable (UXN
+     on a 1 GiB block). Nothing else runs at EL0 in this kernel and UXN does not apply at EL1, so the bits stay;
+     they are checked before each call (psmac_mmu.c swaps the 68k's L1 descriptors, mmu.c may replace others) and
+     core 0's TLB is invalidated only when one changed. SCTLR_EL1's UMA, nTWI and nTWE are cleared for the call, so
+     the image can neither unmask interrupts nor sleep in WFI/WFE.
+   - *The watchdog.* `mac.native.limit` (ms, default 2000, 0 for none) sets a deadline for each call. Core 2's
+     service loop (`psmac_native_watch`, beside `psmac_crash_poll`) sees it pass, takes the call with a
+     compare-and-swap, sets UXNTable on the arena's own L1 descriptor and broadcasts `tlbi vmalle1is`; core 0's next
+     instruction fetch in the image faults and the hook, seeing the time, ends the call with the new status -9
+     (`A68N_E_TIMEOUT`, `a68nErrTimeout`). Core 0 waits out a watchdog caught half-way, then clears the bit. A loop
+     of `env->` calls is caught at its next SVC.
+   - *Fault lines* now name the cause (a bad data address, a stack overflow into the guard page, an undefined or
+     privileged instruction, a system register EL0 may not use, WFI, a jump outside the arena, a BRK), the address
+     for memory faults, and where: image+offset, "in an env-> call", or the address. The interface version (the
+     page's +8) is 2.
+   - *Tested (QEMU, solo board, System 7.1 in 24-bit mode, 16 MB, kernel git:b0f32d2).* Crash Tests: 17 of 17 end
+     as they should and the Mac goes on after each: a read where nothing is mapped, an endless loop (stopped at
+     2001 ms), an endless loop of `env->micros` (2000 ms), deep recursion (the guard page at 0xffffffd0000fffe0), a
+     store to the kernel's memory, a store to the ROM, `msr sctlr_el1`, UDF, `msr daifclr`, WFI, a jump into the
+     Mac's RAM, into the kernel's code and to $1234, a BRK and a read of the VIA (emulated I/O, so unmapped) all
+     stop the call; bad pointers handed to `env->log` print "(bad string)" and "(null)" and the call finishes, and
+     scrambling x12-x28, v19/v20/v26, FPCR and TPIDR_EL0 finishes too. Then the set is drawn again on both
+     processors and the pictures are identical. The tour on the same kernel (seven views, both processors each
+     time) gave identical pictures throughout: 68k 88-564 ms, ARM 11-111 ms, 4.5 to 7.8 times. The whole set took
+     11.2 ms at EL0 against 12.8-13.0 ms at EL1 in stage 1, so running at EL0 costs nothing measurable. QEMU
+     emulates both processors, so none of these ratios is a real Pi's. Not tested: a real Pi (in particular that the
+     broadcast TLB invalidate stops a tight loop on a Cortex-A53/A72 as promptly as in QEMU), 32-bit mode, the SE's
+     screen size, `mac.native.limit=0`.
