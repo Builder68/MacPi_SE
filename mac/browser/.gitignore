@@ -1,0 +1,3 @@
+# the downloaded sources (tools/fetch-deps.sh) and everything built
+/deps/
+/build/

@@ -29,7 +29,7 @@
 
 /* Paths are Mac partial paths from the program's folder (":Data:level1") or full paths ("Disk:Folder:file");
    the C library turns "data/level1", "./x" and "../x" into these. */
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__LP64__)
 typedef unsigned int a68_u32;           /* a Mac long */
 #else
 typedef unsigned long a68_u32;
