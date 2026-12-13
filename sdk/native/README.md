@@ -28,7 +28,8 @@ Mac's emulation. The worst a broken image can do is spoil the Mac memory it was 
 The **Aurora68 Native** extension must be in the System Folder: at startup it checks that the kernel offers
 native calls and installs the Gestalt selector `'a68n'`. Without it (or on another Mac, in Classic Mode, or
 with `mac.native=off` or `mac.mmu=full` in cmdline.txt) `A68NativeAvailable()` is false, and the program uses
-its 68k code.
+its 68k code. The Aurora68 Accelerator control panel's Features page can also turn native calls off (and on again)
+at any moment: `A68NativeAvailable()` stays true, and every call but `A68NativeFree` answers `a68nErrOff`.
 
 ## The ARM half
 

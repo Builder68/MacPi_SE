@@ -6,7 +6,7 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 SDK=$(dirname "$HERE")
-B=${1:-$SDK/../../mac/build/dual-test}
+B=${1:-$SDK/build/dual-test}
 mkdir -p "$B"
 B=$(cd "$B" && pwd)
 python3 "$SDK/mkdual.py" "$SDK/examples/dual/filters.c" -o "$B" >/dev/null
