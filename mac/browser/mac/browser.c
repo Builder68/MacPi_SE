@@ -614,9 +614,12 @@ static void about(void)
 	p = num(p, mem_given >> 10);
 	put(p, " KB.");
 	items_new();
-	item(4, 290, 130, 360, 150, "OK");
-	item(8 + 128, 16, 12, 370, 124, t);
-	d = dialog_open(380, 162);
+	item(4, 290, 164, 360, 184, "OK");
+	item(8 + 128, 16, 12, 370, 112, t);
+	/* the IJG's licence asks for this sentence with the program */
+	item(8 + 128, 16, 116, 370, 156, "Pictures: libpng, zlib, and code based in part on the work of the "
+	     "Independent JPEG Group.");
+	d = dialog_open(380, 196);
 	default_ring(d, 1);
 	while (hit != 1)
 		ModalDialog(0, &hit);

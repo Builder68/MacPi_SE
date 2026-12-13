@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # mac/browser/tools/fetch-deps.sh - download the sources Aurora68 Browser's engine is built from into deps/ (not kept
-# in the repository): NetSurf 3.11 with its libraries, BearSSL 0.6 and zlib 1.3.1. Each archive is checked against
-# the SHA-256 it was built and tested with; one that differs is refused. Run from mac/browser:
+# in the repository): NetSurf 3.11 with its libraries, BearSSL 0.6, zlib 1.3.1, libpng 1.6.43 and the IJG's jpeg 9f.
+# Each archive is checked against the SHA-256 it was built and tested with; one that differs is refused. Run from
+# mac/browser:
 #
 #     tools/fetch-deps.sh            # then: make T=arm, make T=m68k, make app
 #
@@ -34,5 +35,9 @@ fetch https://bearssl.org/bearssl-0.6.tar.gz \
 	6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14 bearssl-0.6
 fetch https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
 	9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 zlib-1.3.1
+fetch https://download.sourceforge.net/libpng/libpng-1.6.43.tar.gz \
+	e804e465d4b109b5ad285a8fb71f0dd3f74f0068f91ce3cdfde618180c174925 libpng-1.6.43
+fetch https://www.ijg.org/files/jpegsrc.v9f.tar.gz \
+	04705c110cb2469caa79fb71fba3d7bf834914706e9641a4589485c1f832565b jpeg-9f
 
 echo "deps ready in $DEPS"

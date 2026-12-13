@@ -45,8 +45,8 @@ make T=host
 make app
 ```
 
-`tools/fetch-deps.sh` downloads NetSurf 3.11 (netsurf-all), BearSSL 0.6 and zlib 1.3.1 into `deps/` and checks
-each against its SHA-256. `make T=host` builds the Linux test program and the generated files. `make app` builds
+`tools/fetch-deps.sh` downloads NetSurf 3.11 (netsurf-all), BearSSL 0.6, zlib 1.3.1, libpng 1.6.43 and the IJG's
+jpeg 9f into `deps/` and checks each against its SHA-256. `make T=host` builds the Linux test program and the generated files. `make app` builds
 both engines and `build/mac/Aurora68-Browser.bin`, a MacBinary file. Copy it to the Mac (for example with
 `hcopy -m`); it wants a 24 MB partition (Get Info), and more makes long pages possible.
 
@@ -65,11 +65,13 @@ uses them.
 
 On a Mac in Aurora68's QEMU testbed (`tools/run-solo.sh` with QEMU's `usb-net`), the program was tried on the ARM:
 the start page, the test site at `http://10.0.2.2:8080/` (the host, through QEMU's user network), links, Back, and
-HTTPS to the test server (the privacy page, then Proceed).
+HTTPS to the test server (the privacy page, then Proceed); and on the 68k (`mac.native=off`) the same pages. The
+test site's index has a GIF, a BMP, a PNG with transparency and a JPEG (`--images DIR` with `img.gif`, `img.bmp`,
+`img.png`, `img.jpg`); both engines draw all four under `armrun.sh` and `m68krun.sh`.
 
 ## Not done yet
 
-PNG and JPEG pictures, JavaScript (NetSurf's is left out), downloads to disk, bookmarks, several windows or tabs,
+JavaScript (NetSurf's is left out), downloads to disk, bookmarks, several windows or tabs,
 printing, form fields' own Mac controls (NetSurf draws them). A page taken from NetSurf's cache (Back, Forward)
 shows no padlock, as NetSurf keeps no certificate chain with it.
 
@@ -80,7 +82,9 @@ The program as a whole is **GPL-2.0-only** (NetSurf's engine). The parts:
 - NetSurf 3.11 and its libraries (libdom, libcss, libhubbub, libparserutils, libwapcaplet, libnsutils, libnspsl,
   libnsbmp, libnsgif, libutf8proc): GPL-2.0 (NetSurf) and MIT (the libraries; utf8proc MIT and Unicode). Downloaded
   by `tools/fetch-deps.sh`, not kept here.
-- BearSSL 0.6: MIT. zlib 1.3.1: zlib licence.
+- BearSSL 0.6: MIT. zlib 1.3.1: zlib licence. libpng 1.6.43 (reading only): the PNG Reference Library License
+  version 2. jpeg 9f (decompression only): the Independent JPEG Group's licence; this program is based in part on
+  the work of the Independent JPEG Group.
 - Mozilla's list of certificate authorities, as NetSurf 3.11 carries it (`resources/ca-bundle`): MPL-2.0.
 - Liberation fonts (drawn into the program's 'NSBF' resource): SIL Open Font Licence 1.1.
 - This directory's own files: GPL-2.0-only, except `mac/net.c`, `mac/net.h`, `mac/browser.c` and `mac/macroman.h`, MPL-2.0

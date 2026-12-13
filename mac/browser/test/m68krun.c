@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/time.h>
+#include <ucontext.h>
 #include "a68arm.h"
 #include "a68ask.h"
 #include "nsb.h"
@@ -60,8 +64,32 @@ static uint32_t ask(uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint32
 
 static const A68Env env = { 2, 0, env_log, nsb_micros, mac_ptr, ask };
 
+/* NSB_SAMPLE=SECONDS: every so many seconds print where the program is (pc, and the stack's words, to give to
+ * m68k-linux-gnu-addr2line -e build/m68k/m68krun), for finding a loop that never ends */
+static void sample(int sig, siginfo_t *si, void *uc)
+{
+	const greg_t *g = ((ucontext_t *)uc)->uc_mcontext.gregs;
+	const uint32_t *sp = (const uint32_t *)g[R_SP];
+	fprintf(stderr, "sample: pc %08x stack", (unsigned)g[R_PC]);
+	for (int i = 0; i < 48; i++)
+		fprintf(stderr, " %08x", sp[i]);
+	fprintf(stderr, "\n");
+}
+
 uint64_t m68k_main(uint32_t sel, uint32_t a0, uint32_t a1, uint32_t a2)
 {
+	static int sampling;
+	if (!sampling && getenv("NSB_SAMPLE")) {
+		struct sigaction sa;
+		struct itimerval it = { { 0, 0 }, { 0, 0 } };
+		memset(&sa, 0, sizeof sa);
+		sa.sa_sigaction = sample;
+		sa.sa_flags = SA_SIGINFO | SA_RESTART;
+		sigaction(SIGALRM, &sa, 0);
+		it.it_interval.tv_sec = it.it_value.tv_sec = atoi(getenv("NSB_SAMPLE"));
+		setitimer(ITIMER_REAL, &it, 0);
+		sampling = 1;
+	}
 	uint64_t r = nsb_engine_68k(&env, sel, a0, a1, a2);
 	if (sel == NSB_QUIT)
 		fprintf(stderr, "memory from the Mac: %lu KB\n", given >> 10);

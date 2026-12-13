@@ -669,11 +669,3 @@ int atexit(void (*fn)(void))
 {
 	return 0;
 }
-
-/* the 68k has no ceil instruction: GCC's built-in becomes a call (the ARM's is FRINTP) */
-#undef ceilf
-float ceilf(float x)
-{
-	float t = (float)(long)x;
-	return t < x ? t + 1.0f : t;
-}

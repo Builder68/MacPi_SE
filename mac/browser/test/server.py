@@ -2,8 +2,8 @@
 """server.py - a local web server for testing Aurora68 Browser's engine (nsbhost, or the Mac app in QEMU)
 without the internet: HTTP and, with --cert/--key, HTTPS. Every case the fetcher handles has a page:
 
-    /                 index: links to everything, a style sheet, a GIF and a BMP
-    /style.css        the style sheet          /img.gif /img.bmp  pictures (made with --images DIR)
+    /                 index: links to everything, a style sheet, a GIF, a BMP, a PNG and a JPEG
+    /style.css        the style sheet          /img.gif .bmp .png .jpg  pictures (from --images DIR)
     /redirect         302 to /landed           /redirect-loop     302 to itself
     /gzip             a gzip-compressed page   /chunked           a chunked page
     /cookie/set       sets a cookie            /cookie/show       shows the cookie it got
@@ -53,7 +53,8 @@ def page(title, body):
 INDEX = page('Aurora68 Browser test', """
 <p>A local test site. <b>Bold</b>, <i>italic</i>, <code>code</code>, <a href="/landed">a link</a>.</p>
 <div class="box">A box with a border and a background.</div>
-<p><img src="/img.gif" width="64" height="32" alt="gif"> <img src="/img.bmp" alt="bmp"></p>
+<p><img src="/img.gif" width="64" height="32" alt="gif"> <img src="/img.bmp" alt="bmp">
+<img src="/img.png" alt="png"> <img src="/img.jpg" alt="jpeg"></p>
 <table><tr><th>Case</th><th>Link</th></tr>
 <tr><td>Redirect</td><td><a href="/redirect">/redirect</a></td></tr>
 <tr><td>Gzip</td><td><a href="/gzip">/gzip</a></td></tr>
@@ -67,6 +68,9 @@ INDEX = page('Aurora68 Browser test', """
 <div class="flex"><div>one</div><div>two</div><div>three</div></div>
 <form action="/post" method="post"><input name="q" value="typed"> <input type="submit" value="Send"></form>
 """)
+
+
+IMAGES = {'/img.gif': 'image/gif', '/img.bmp': 'image/bmp', '/img.png': 'image/png', '/img.jpg': 'image/jpeg'}
 
 
 class H(BaseHTTPRequestHandler):
@@ -103,10 +107,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, INDEX)
         if p == '/style.css':
             return self.send(200, STYLE, 'text/css')
-        if p in ('/img.gif', '/img.bmp') and a.images:
+        if p in IMAGES and a.images:
             fn = os.path.join(a.images, p[1:])
             if os.path.exists(fn):
-                return self.send(200, open(fn, 'rb').read(), 'image/gif' if p.endswith('gif') else 'image/bmp')
+                return self.send(200, open(fn, 'rb').read(), IMAGES[p])
         if p == '/redirect':
             return self.send(302, b'', extra=[('Location', '/landed')])
         if p == '/redirect-loop':

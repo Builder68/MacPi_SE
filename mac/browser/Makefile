@@ -15,6 +15,8 @@ DEPS ?= deps
 NSALL ?= $(DEPS)/netsurf-all-3.11
 ZLIB ?= $(DEPS)/zlib-1.3.1
 BEARSSL ?= $(DEPS)/bearssl-0.6
+PNG ?= $(DEPS)/libpng-1.6.43
+JPEG ?= $(DEPS)/jpeg-9f
 SDK ?= ../../sdk/native
 GEN ?= build/gen
 B := build/$(T)
@@ -25,6 +27,14 @@ include sources.mk
 
 ZLIB_SRC := adler32.c crc32.c inflate.c inftrees.c inffast.c zutil.c
 BEARSSL_SRC := $(shell cd $(BEARSSL)/src 2>/dev/null && find . -name '*.c' | sed 's|^\./||' | sort)
+# libpng (reading, progressive) and the IJG JPEG library (decompression), for NetSurf's PNG and JPEG handlers
+PNG_SRC := png.c pngerror.c pngget.c pngmem.c pngpread.c pngread.c pngrio.c pngrtran.c pngrutil.c pngset.c pngtrans.c
+JPEG_SRC := jaricom.c jcomapi.c jdapimin.c jdapistd.c jdarith.c jdatasrc.c jdcoefct.c jdcolor.c jddctmgr.c jdhuff.c \
+	jdinput.c jdmainct.c jdmarker.c jdmaster.c jdmerge.c jdpostct.c jdsample.c jerror.c jidctflt.c jidctfst.c \
+	jidctint.c jmemmgr.c jmemnobs.c jquant1.c jquant2.c jutils.c
+NS_SRC += netsurf/content/handlers/image/png.c netsurf/content/handlers/image/jpeg.c
+PNGDEFS := -DPNG_ARM_NEON_OPT=0 -DPNG_MIPS_MSA_OPT=0 -DPNG_MIPS_MMI_OPT=0 -DPNG_POWERPC_VSX_OPT=0 -DPNG_INTEL_SSE_OPT=0 \
+	-DPNG_LOONGARCH_LSX_OPT=0
 ENGINE_SRC := main.c plot.c font.c bitmap.c schedule.c http.c stubs.c
 
 NSLIBS := libwapcaplet libparserutils libhubbub libdom libcss libnsutils libnspsl libutf8proc libnsbmp libnsgif
@@ -33,12 +43,12 @@ LIBINC := $(foreach l,$(NSLIBS),-I$(NSALL)/$(l)/include) -I$(NSALL)/libutf8proc/
 DEFS := -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -D_BSD_SOURCE -D_DEFAULT_SOURCE -D_NETBSD_SOURCE \
 	-DWITHOUT_ICONV_FILTER -DUTF8PROC_EXPORTS -DNSGIF_NAME=libnsgif -DNSGIF_VERSION=1.0.0 \
 	-D_ALIGNED="__attribute__((aligned))"
-NSDEFS := -DWITH_BMP -DWITH_GIF -DWITH_UTF8PROC -DWITH_NSPSL -DSTMTEXPR=1 -DNETSURF_LOG_LEVEL=WARNING \
+NSDEFS := -DWITH_BMP -DWITH_GIF -DWITH_PNG -DWITH_JPEG -DWITH_UTF8PROC -DWITH_NSPSL -DSTMTEXPR=1 -DNETSURF_LOG_LEVEL=WARNING \
 	-DNETSURF_UA_FORMAT_STRING=\"Mozilla/5.0\ \(%s\)\ NetSurf/%d.%d\ Aurora68\" \
 	-DNETSURF_HOMEPAGE=\"resource:welcome.html\" \
 	-DNETSURF_BUILTIN_LOG_FILTER=\"level:WARNING\" -DNETSURF_BUILTIN_VERBOSE_FILTER=\"level:VERBOSE\"
 NSINC = $(SHADOW_A68) -Iengine/shadow -Iengine -I$(NSALL)/netsurf -I$(NSALL)/netsurf/include -I$(NSALL)/netsurf/content/handlers \
-	-I$(NSALL)/netsurf/frontends -I$(SDK) -I$(ZLIB) -I$(BEARSSL)/inc
+	-I$(NSALL)/netsurf/frontends -I$(SDK) -I$(ZLIB) -I$(BEARSSL)/inc -I$(PNG) -I$(JPEG) -Iengine/jpeg $(PNGDEFS)
 
 ifeq ($(T),host)
 CC := gcc
@@ -83,9 +93,11 @@ O_LIB := $(patsubst %.c,$(B)/ns/%.o,$(NS_LIB_SRC))
 O_NS := $(patsubst %.c,$(B)/ns/%.o,$(NS_SRC))
 O_Z := $(patsubst %.c,$(B)/zlib/%.o,$(ZLIB_SRC))
 O_BR := $(patsubst %.c,$(B)/bearssl/%.o,$(BEARSSL_SRC))
+O_PNG := $(patsubst %.c,$(B)/png/%.o,$(PNG_SRC))
+O_JPEG := $(patsubst %.c,$(B)/jpeg/%.o,$(JPEG_SRC))
 O_ENG := $(patsubst %.c,$(B)/engine/%.o,$(ENGINE_SRC)) $(B)/gen/res.o $(TA_O)
 O_PLAT := $(patsubst %.c,$(B)/plat/%.o,$(PLAT))
-OBJS := $(O_LIB) $(O_NS) $(O_Z) $(O_BR) $(O_ENG)
+OBJS := $(O_LIB) $(O_NS) $(O_Z) $(O_BR) $(O_PNG) $(O_JPEG) $(O_ENG)
 
 .PHONY: all clean gen
 all: $(T)
@@ -150,13 +162,27 @@ $(B)/ns/lib%.o: $(NSALL)/lib%.c | $(HUBBUB_BIND)
 		-I$(NSALL)/$(firstword $(subst /, ,lib$*))/include $(LIBINC) -DNDEBUG -c $< -o $@ || \
 		(echo "FAILED: $<"; false)
 
-$(B)/ns/netsurf/%.o: $(NSALL)/netsurf/%.c | $(HUBBUB_BIND)
+$(B)/ns/netsurf/%.o: $(NSALL)/netsurf/%.c | $(HUBBUB_BIND) $(GEN)/inc/pnglibconf.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS) $(NSDEFS) $(NSINC) $(LIBINC) -c $< -o $@ || (echo "FAILED: $<"; false)
 
 $(B)/zlib/%.o: $(ZLIB)/%.c
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS) -DZ_SOLO -DNO_GZIP_FILES -I$(ZLIB) -c $< -o $@ || (echo "FAILED: $<"; false)
+
+# libpng's own configuration without writing and stdio: the engine only reads PNGs
+$(GEN)/inc/pnglibconf.h: $(PNG)/scripts/pnglibconf.h.prebuilt
+	@mkdir -p $(dir $@)
+	sed -e '/define PNG_.*WRITE/d' -e '/define PNG_STDIO_SUPPORTED/d' \
+	    -e '/define PNG_CONSOLE_IO_SUPPORTED/d' -e '/define PNG_SAVE_INT_32_SUPPORTED/d' $< > $@
+
+$(B)/png/%.o: $(PNG)/%.c $(GEN)/inc/pnglibconf.h
+	@mkdir -p $(dir $@)
+	@$(CC) $(CFLAGS) $(PNGDEFS) -I$(GEN)/inc -I$(ZLIB) -c $< -o $@ || (echo "FAILED: $<"; false)
+
+$(B)/jpeg/%.o: $(JPEG)/%.c engine/jpeg/jconfig.h
+	@mkdir -p $(dir $@)
+	@$(CC) $(CFLAGS) -Iengine/jpeg -I$(JPEG) -c $< -o $@ || (echo "FAILED: $<"; false)
 
 $(B)/bearssl/%.o: $(BEARSSL)/src/%.c
 	@mkdir -p $(dir $@)
@@ -188,8 +214,11 @@ SDKRT := $(B)/sdk/a68libc.o $(B)/sdk/a68math.o
 ifeq ($(T),arm)
 SDKRT += $(B)/sdk/a68arm_rt.o $(B)/sdk/a68setjmp.o
 else
-SDKRT += $(B)/sdk/m68k_rt.o
+SDKRT += $(B)/sdk/m68k_rt.o $(B)/sdk/m68k_setjmp.o
 endif
+$(B)/sdk/m68k_setjmp.o: engine/m68k_setjmp.S
+	@mkdir -p $(dir $@)
+	@$(CC) -m68020 -c $< -o $@
 $(B)/sdk/m68k_rt.o: engine/m68k_rt.c
 	@mkdir -p $(dir $@)
 	@echo "  CC $<"
