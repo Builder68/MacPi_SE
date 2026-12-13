@@ -832,6 +832,8 @@ static int native_run(struct a68n_block *b, struct native_image *im, int resume)
     uint64_t va = NATIVE_VA + ARENA_IMAGES + im->off;
     /* a new call runs on the stack a waiting one does not hold */
     int stack = resume ? asked.stack : (asked.im ? !asked.stack : 0);
+    if (resume)
+        asked.im = NULL;                         /* it runs again: no longer waiting, so it may ask once more */
     ((struct a68n_env *)(arena + MEM_ENV))->mac_ram = psmac_ram_size();
     native_running = im;
     native_log_lines = 0;
@@ -867,8 +869,6 @@ static int native_run(struct a68n_block *b, struct native_image *im, int resume)
     }
 
     b->time_us = us > 0xffffffffull ? 0xffffffffu : (uint32_t)us;
-    if (resume || how >= 2)
-        asked.im = NULL;                         /* answered, or the call it belonged to is over */
     if (how == 4) {                              /* it asks: keep it (a68n_park did) and tell the Mac what it wants */
         im->asks++;
         asked.im = im; asked.handle = b->handle; asked.stack = stack; asked.sel = b->sel;
