@@ -24,17 +24,20 @@
 #define A68N_REG_STATUS   0x0Cu     /* R32: the last operation's status (signed) */
 
 #define A68N_MAGIC        0x4136384Eu   /* 'A68N': a parameter block's first long, and the ID register */
-#define A68N_VERSION      2u        /* 2: images run at EL0, A68N_E_TIMEOUT (item 193) */
+#define A68N_VERSION      3u        /* 2: images run at EL0, A68N_E_TIMEOUT (item 193); 3: asks, A68N_OP_RESUME (item 195) */
 
 /* operations (struct a68n_block.op) */
 #define A68N_OP_INFO      0u        /* arg[0..2] <- version, images loaded, bytes of images; result <- flags (A68N_INFO_*) */
 #define A68N_OP_LOAD      1u        /* arg[0] = the image's address, arg[1] = its length -> handle */
 #define A68N_OP_CALL      2u        /* handle, sel, arg[0..5] -> result (64 bits), time_us */
 #define A68N_OP_FREE      3u        /* handle */
+#define A68N_OP_RESUME    4u        /* handle, arg[0] = the answer to the image's ask -> as CALL */
 
 #define A68N_INFO_ON      1u        /* calls are allowed now (not in Classic Mode) */
 
 /* status (struct a68n_block.status) */
+#define A68N_ASKS          1        /* CALL or RESUME: the ARM code asks the Mac something (env->ask) and waits for
+                                       RESUME: result_lo = its code, arg[0..4] = its arguments */
 #define A68N_OK            0
 #define A68N_E_BLOCK      -1        /* the block is not in RAM, or its magic is wrong */
 #define A68N_E_OP         -2        /* an operation this kernel does not know */
@@ -45,6 +48,7 @@
 #define A68N_E_OFF        -7        /* native calls are off: Classic Mode, mac.native=off or mac.mmu=full */
 #define A68N_E_ADDRESS    -8        /* the image is not in RAM */
 #define A68N_E_TIMEOUT    -9        /* the ARM code ran longer than mac.native.limit (2 s unless set) and was stopped */
+#define A68N_E_STATE     -10        /* RESUME: no call of this image is waiting for an answer */
 
 /* the parameter block, 64 bytes, anywhere in the Mac's RAM */
 struct a68n_block {
@@ -71,18 +75,23 @@ struct a68n_image {
     uint32_t size;        /* bytes of code and data after the header */
     uint32_t bss;         /* zeroed bytes after them */
     uint32_t relocs;      /* the number of 64-bit absolute addresses to move (offsets after the image's bytes, 4 each) */
-    uint32_t flags;       /* 0 */
+    uint32_t flags;       /* A68N_IMAGE_PRIVATE or 0 */
     uint32_t crc;         /* CRC-32 of the bytes after the header, relocations included */
 };
 _Static_assert(sizeof(struct a68n_image) == 32, "struct a68n_image is 32 bytes");
+#define A68N_IMAGE_PRIVATE 1u       /* a copy of its own at every LOAD (zeroed BSS), never shared with an earlier one */
 
 /* what the ARM code is given (its first argument). Grows at the end only; version says how far. */
 struct a68n_env {
-    uint32_t version;                             /* 1 */
+    uint32_t version;                             /* 2 (ask added) */
     uint32_t mac_ram;                             /* bytes of the Mac's RAM */
     void     (*log)(const char *fmt, ...);        /* a line to the Pi's log (printf's formats, kprintf) */
     uint64_t (*micros)(void);                     /* microseconds since the Pi started */
     void    *(*mac_ptr)(uint32_t addr, uint32_t len);   /* the Mac's logical address as a pointer, if all len bytes are RAM; 0 if not */
+    uint32_t (*ask)(uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+                                                  /* version 2: stop, let the Mac do something (the call answers A68N_ASKS),
+                                                     go on when it RESUMEs; returns the Mac's answer, 0xffffffff if
+                                                     another image's call is already waiting */
 };
 
 /* the kernel side (psmac_native.c) */

@@ -70,6 +70,10 @@ static const struct { short sel, expect; const char *name; } tests[] = {
 #define NTESTS (short)(sizeof tests / sizeof tests[0])
 static short test_st[NTESTS], tests_shown, tests_good;
 static unsigned long test_us[NTESTS];
+#define ASK_N  30               /* the ask test: 30 asks, 100 ms of work before each, 3 s in all (past the 2 s limit) */
+#define ASK_MS 100
+static short ask_st, ask_seen, ask_good;
+static unsigned long ask_sum, ask_us;
 
 static const struct { long x, y; short z; const char *name; } tour[] = {
 	{ MANDEL_FIX(-0.75),      MANDEL_FIX(0.0),       0, "the whole set" },
@@ -234,9 +238,21 @@ static void draw(void)
 			*p = 0;
 			DrawString(pstr(pbuf, t));
 		}
+		if (ty < 8 + ph) {
+			MoveTo(14, ty);
+			p = t;
+			put(&p, ask_good ? "ok      " : "WRONG  ");
+			put(&p, "asks: ");
+			num(&p, (unsigned long)ask_seen); put(&p, " asks, ");
+			put_time(&p, ask_us); put(&p, " of ARM code in all, ");
+			if (ask_st != a68nOK) { put(&p, "status -"); num(&p, (unsigned long)-ask_st); }
+			else put(&p, ask_good ? "answers right" : "answers wrong");
+			*p = 0;
+			DrawString(pstr(pbuf, t));
+		}
 		TextFont(0);
 		TextSize(12);
-		p = t; num(&p, (unsigned long)tests_good); put(&p, " of "); num(&p, (unsigned long)NTESTS);
+		p = t; num(&p, (unsigned long)(tests_good + ask_good)); put(&p, " of "); num(&p, (unsigned long)NTESTS + 1);
 		put(&p, " crash tests ended as they should."); *p = 0;
 		line(y, t);
 		line(y + 16, "The Mac went on after every one of them.");
@@ -306,6 +322,24 @@ static void run_tests(void)
 		test_st[i] = A68NativeCallv(arm, (unsigned long)tests[i].sel, args, 2, &hi, &r, &test_us[i]);
 		if (test_st[i] == tests[i].expect)
 			tests_good++;
+	}
+	/* asks: the call stops 30 times for the Mac to answer, and goes on from where it was */
+	{
+		A68NBlock b;
+		unsigned long a2[2];
+		a2[0] = ASK_N; a2[1] = ASK_MS;
+		ask_seen = 0; ask_us = 0;
+		ask_st = A68NativeStart(&b, arm, 21, a2, 2);
+		ask_us += b.timeMicros;
+		while (ask_st == a68nAsks && ask_seen < 100) {
+			unsigned long ans = b.resultLo == 0x41534B31UL && b.arg[1] == ASK_N ? b.arg[0] * 3 + 1 : 0;
+			ask_seen++;
+			ask_st = A68NativeResume(&b, ans);
+			ask_us += b.timeMicros;
+		}
+		ask_sum = b.resultLo;
+		ask_good = ask_st == a68nOK && ask_seen == ASK_N && b.resultHi == 0
+		           && ask_sum == 3UL * ASK_N * (ASK_N - 1) / 2 + ASK_N;
 	}
 	run68 = 1;
 	CheckItem(m_view, V_68K, 1);

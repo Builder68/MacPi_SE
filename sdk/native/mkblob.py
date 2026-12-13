@@ -43,6 +43,8 @@ def main():
     ap.add_argument("-o", required=True)
     ap.add_argument("--c", nargs=2, metavar=("NAME", "FILE"))
     ap.add_argument("--entry", default="a68_main")
+    ap.add_argument("--private", action="store_true",
+                    help="a copy of its own at every load (zeroed BSS), never shared with an earlier one")
     a = ap.parse_args()
     d = open(a.elf, "rb").read()
     if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 2:
@@ -116,7 +118,7 @@ def main():
     relocs = sorted(relocs)
 
     crc = zlib.crc32(bytes(img)) & 0xffffffff
-    hdr = struct.pack(">IHHIIIIII", MAGIC, 1, 32, entry, size, bss_size, len(relocs), 0, crc)
+    hdr = struct.pack(">IHHIIIIII", MAGIC, 1, 32, entry, size, bss_size, len(relocs), 1 if a.private else 0, crc)
     out = hdr + bytes(img) + b"".join(struct.pack(">I", r) for r in relocs)
     open(a.o, "wb").write(out)
     if a.c:

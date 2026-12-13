@@ -36,10 +36,12 @@ enum {
     a68nErrOff      = -7,   /* native calls are off: Classic Mode, mac.native=off or mac.mmu=full */
     a68nErrAddress  = -8,   /* the image is not in RAM */
     a68nErrTimeout  = -9,   /* the ARM code ran longer than the kernel allows (mac.native.limit, 2 s) and was stopped */
+    a68nErrState    = -10,  /* A68NativeResume: no call of this image waits for an answer */
+    a68nAsks        = 1,    /* A68NativeStart/Resume: the ARM code asks something (a68_ask) and waits; see below */
     a68nErrNone     = -99   /* no Aurora68 Native here */
 };
 
-enum { a68nOpInfo = 0, a68nOpLoad = 1, a68nOpCall = 2, a68nOpFree = 3 };
+enum { a68nOpInfo = 0, a68nOpLoad = 1, a68nOpCall = 2, a68nOpFree = 3, a68nOpResume = 4 };
 
 typedef unsigned long A68NHandle;
 
@@ -176,6 +178,42 @@ A68N_FN short A68NativeCall(A68NHandle handle, unsigned long sel, unsigned long 
     unsigned long args[4];
     args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
     return A68NativeCallv(handle, sel, args, 4, 0, result, 0);
+}
+
+/* Calls that ask (interface version 3). The ARM code may stop half-way and ask the Mac to do something it cannot do
+   itself (read a file, play a sound, let events run): a68_ask(env, code, ...) on its side. The call then answers
+   a68nAsks, with the code in b->resultLo and the ask's five arguments in b->arg[0..4]; the program does the work
+   and answers with A68NativeResume, which runs the ARM code on from where it stopped (its registers and stack as
+   they were; a68_ask returns the answer) until it returns, asks again or stops:
+
+       A68NBlock b;
+       short st = A68NativeStart(&b, h, sel, args, nargs);
+       while (st == a68nAsks)
+           st = A68NativeResume(&b, serve(b.resultLo, b.arg));
+       // st is now as A68NativeCallv's; the result is in b.resultHi and b.resultLo
+
+   Each part is timed and limited on its own (mac.native.limit), so a long job that asks now and then, even only to
+   let the Mac's events run, is never stopped. One call may wait at a time: while it does, other calls run (on a
+   second stack), but their asks get 0xFFFFFFFF at once. Calling the waiting image again or freeing it drops the
+   waiting call. */
+A68N_FN short A68NativeStart(A68NBlock *b, A68NHandle handle, unsigned long sel, const unsigned long *args, short nargs)
+{
+    short i;
+    for (i = 0; i < (short)(sizeof(A68NBlock) / sizeof(long)); i++)
+        ((unsigned long *)b)[i] = 0;
+    b->op = a68nOpCall;
+    b->handle = handle;
+    b->sel = sel;
+    for (i = 0; i < nargs && i < 6; i++)
+        b->arg[i] = args[i];
+    return A68N_Do(b);
+}
+
+A68N_FN short A68NativeResume(A68NBlock *b, unsigned long answer)
+{
+    b->op = a68nOpResume;
+    b->arg[0] = answer;
+    return A68N_Do(b);
 }
 
 A68N_FN short A68NativeFree(A68NHandle handle)

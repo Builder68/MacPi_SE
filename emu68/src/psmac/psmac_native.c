@@ -71,15 +71,19 @@ extern int psmac_mmu_full;
 /* the arena: virtual layout (EL0 sees these addresses) and where each part is in the arena's memory */
 #define NATIVE_VA         0xffffffd000000000ull  /* L1 slot 320 of TTBR1's half: nothing else is mapped there */
 #define ARENA_ENV         0x000000u              /* the environment and the stubs: one page, EL0 read-only */
-#define ARENA_STACK       0x100000u              /* the stack; 0x1000-0xfffff and 0x140000-0x1fffff are unmapped */
+#define ARENA_STACK       0x100000u              /* the stack; 0x1000-0xfffff and 0x140000-0x17ffff are unmapped */
+#define ARENA_STACK2      0x180000u              /* the second stack, for calls while one waits for an answer (an
+                                                    ask); 0x1c0000-0x1fffff unmapped */
 #define ARENA_IMAGES      0x200000u              /* the images */
-#define MEM_STACK         NATIVE_BYTES           /* in the arena's memory: images first (2 MiB aligned), stack, env */
-#define MEM_ENV           (NATIVE_BYTES + NATIVE_STACK)
+#define MEM_STACK         NATIVE_BYTES           /* in the arena's memory: images first (2 MiB aligned), stacks, env */
+#define MEM_STACK2        (NATIVE_BYTES + NATIVE_STACK)
+#define MEM_ENV           (NATIVE_BYTES + 2u * NATIVE_STACK)
 #define MEM_BYTES         (MEM_ENV + 4096u)
 #define STUB_EXIT         0x100u                 /* svc #0: the image's return address */
 #define STUB_LOG          0x108u                 /* svc #1; ret */
 #define STUB_MICROS       0x110u                 /* svc #2; ret */
 #define STUB_MAC_PTR      0x118u                 /* svc #3; ret */
+#define STUB_ASK          0x120u                 /* svc #4; ret */
 
 #define EL0_RWX   (MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED)
 #define EL0_RO    (MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED)
@@ -97,7 +101,8 @@ struct native_image {
     uint32_t crc, size;                          /* to know the same image loaded again */
     uint32_t users;                              /* LOADs not yet FREEd */
     uint16_t seq;                                /* in the handle, so that a stale one is refused */
-    uint32_t calls, faults;
+    uint32_t calls, faults, asks;
+    uint32_t flags;                              /* the image's A68N_IMAGE_* */
 };
 
 static struct native_image images[NATIVE_IMAGES];
@@ -112,7 +117,7 @@ static uint8_t *arena;                          /* the arena's memory, through t
 static uint32_t page_map[NATIVE_PAGES / 32];    /* the images' pages in use */
 static uint64_t *arena_l1;                      /* the arena's L1 descriptor (TTBR1's table) */
 
-volatile int psmac_native_depth;                /* 1 while an image runs, 2 it faulted, 3 it ran out of time */
+volatile int psmac_native_depth;                /* 1 while an image runs, 2 it faulted, 3 it ran out of time, 4 it asks */
 static uint64_t native_fault_esr, native_fault_far, native_fault_elr;
 static int native_fault_el0;
 static struct native_image *native_running;
@@ -123,9 +128,72 @@ static volatile int native_watch;               /* 0 idle, 1 the watchdog is sto
 /* what a68n_enter keeps: x0-x30, sp, q0-q31, fpcr, fpsr, elr_el1, spsr_el1, sp_el0, tpidr_el0 */
 uint64_t a68n_saved[32 + 64 + 6] __attribute__((aligned(16)));
 
+/* A call that asks (env->ask, SVC #4) is stopped and kept here until the Mac answers with RESUME: the image's
+   x0-x30 at 8*n, q0-q31 at 256 + 16*n, fpcr 768, fpsr 776, sp_el0 784, tpidr_el0 792, the PC after the SVC 800.
+   One at a time: it keeps its stack, and calls made meanwhile run on the other one. */
+uint64_t a68n_asked[104] __attribute__((aligned(16)));
+static struct {
+    struct native_image *im;                     /* the image whose call waits for an answer, or NULL */
+    uint32_t handle, sel;
+    int stack;                                   /* the stack it holds: 0 or 1 */
+    uint32_t code, arg[5];                       /* what it asks */
+} asked;
+
 uint64_t a68n_enter(uintptr_t entry, uintptr_t env, uint32_t sel, const uint32_t *args, uintptr_t stack_top,
                     uintptr_t exit_stub);
-extern char a68n_back[], a68n_recover[];
+uint64_t a68n_resume(void);
+extern char a68n_back[], a68n_recover[], a68n_park[];
+
+/* a68n_enter's and a68n_resume's first half: the kernel's registers into a68n_saved (x16, x17 scratch) */
+#define A68N_SAVE_KERNEL \
+"       adrp    x16, a68n_saved                 \n" \
+"       add     x16, x16, :lo12:a68n_saved      \n" \
+"       stp     x0, x1, [x16, #0]               \n" \
+"       stp     x2, x3, [x16, #16]              \n" \
+"       stp     x4, x5, [x16, #32]              \n" \
+"       stp     x6, x7, [x16, #48]              \n" \
+"       stp     x8, x9, [x16, #64]              \n" \
+"       stp     x10, x11, [x16, #80]            \n" \
+"       stp     x12, x13, [x16, #96]            \n" \
+"       stp     x14, x15, [x16, #112]           \n" \
+"       stp     x16, x17, [x16, #128]           \n" \
+"       stp     x18, x19, [x16, #144]           \n" \
+"       stp     x20, x21, [x16, #160]           \n" \
+"       stp     x22, x23, [x16, #176]           \n" \
+"       stp     x24, x25, [x16, #192]           \n" \
+"       stp     x26, x27, [x16, #208]           \n" \
+"       stp     x28, x29, [x16, #224]           \n" \
+"       mov     x17, sp                         \n" \
+"       stp     x30, x17, [x16, #240]           \n" \
+"       add     x17, x16, #256                  \n" \
+"       stp     q0, q1, [x17, #0]               \n" \
+"       stp     q2, q3, [x17, #32]              \n" \
+"       stp     q4, q5, [x17, #64]              \n" \
+"       stp     q6, q7, [x17, #96]              \n" \
+"       stp     q8, q9, [x17, #128]             \n" \
+"       stp     q10, q11, [x17, #160]           \n" \
+"       stp     q12, q13, [x17, #192]           \n" \
+"       stp     q14, q15, [x17, #224]           \n" \
+"       stp     q16, q17, [x17, #256]           \n" \
+"       stp     q18, q19, [x17, #288]           \n" \
+"       stp     q20, q21, [x17, #320]           \n" \
+"       stp     q22, q23, [x17, #352]           \n" \
+"       stp     q24, q25, [x17, #384]           \n" \
+"       stp     q26, q27, [x17, #416]           \n" \
+"       stp     q28, q29, [x17, #448]           \n" \
+"       stp     q30, q31, [x17, #480]           \n" \
+"       mrs     x17, fpcr                       \n" \
+"       str     x17, [x16, #768]                \n" \
+"       mrs     x17, fpsr                       \n" \
+"       str     x17, [x16, #776]                \n" \
+"       mrs     x17, elr_el1                    \n" \
+"       str     x17, [x16, #784]                \n" \
+"       mrs     x17, spsr_el1                   \n" \
+"       str     x17, [x16, #792]                \n" \
+"       mrs     x17, sp_el0                     \n" \
+"       str     x17, [x16, #800]                \n" \
+"       mrs     x17, tpidr_el0                  \n" \
+"       str     x17, [x16, #808]                \n"
 
 /* The trampoline. a68n_saved: x0..x30 at 8*n, sp at 248, q0..q31 at 256 + 16*n, fpcr 768, fpsr 776, elr 784,
    spsr 792, sp_el0 800, tpidr_el0 808. x16 and x17 are the only registers a caller in this kernel lets a function
@@ -139,54 +207,7 @@ __asm__(
 "       .balign 16                              \n"
 "       .globl a68n_enter                       \n"
 "a68n_enter:                                    \n"
-"       adrp    x16, a68n_saved                 \n"
-"       add     x16, x16, :lo12:a68n_saved      \n"
-"       stp     x0, x1, [x16, #0]               \n"
-"       stp     x2, x3, [x16, #16]              \n"
-"       stp     x4, x5, [x16, #32]              \n"
-"       stp     x6, x7, [x16, #48]              \n"
-"       stp     x8, x9, [x16, #64]              \n"
-"       stp     x10, x11, [x16, #80]            \n"
-"       stp     x12, x13, [x16, #96]            \n"
-"       stp     x14, x15, [x16, #112]           \n"
-"       stp     x16, x17, [x16, #128]           \n"
-"       stp     x18, x19, [x16, #144]           \n"
-"       stp     x20, x21, [x16, #160]           \n"
-"       stp     x22, x23, [x16, #176]           \n"
-"       stp     x24, x25, [x16, #192]           \n"
-"       stp     x26, x27, [x16, #208]           \n"
-"       stp     x28, x29, [x16, #224]           \n"
-"       mov     x17, sp                         \n"
-"       stp     x30, x17, [x16, #240]           \n"
-"       add     x17, x16, #256                  \n"
-"       stp     q0, q1, [x17, #0]               \n"
-"       stp     q2, q3, [x17, #32]              \n"
-"       stp     q4, q5, [x17, #64]              \n"
-"       stp     q6, q7, [x17, #96]              \n"
-"       stp     q8, q9, [x17, #128]             \n"
-"       stp     q10, q11, [x17, #160]           \n"
-"       stp     q12, q13, [x17, #192]           \n"
-"       stp     q14, q15, [x17, #224]           \n"
-"       stp     q16, q17, [x17, #256]           \n"
-"       stp     q18, q19, [x17, #288]           \n"
-"       stp     q20, q21, [x17, #320]           \n"
-"       stp     q22, q23, [x17, #352]           \n"
-"       stp     q24, q25, [x17, #384]           \n"
-"       stp     q26, q27, [x17, #416]           \n"
-"       stp     q28, q29, [x17, #448]           \n"
-"       stp     q30, q31, [x17, #480]           \n"
-"       mrs     x17, fpcr                       \n"
-"       str     x17, [x16, #768]                \n"
-"       mrs     x17, fpsr                       \n"
-"       str     x17, [x16, #776]                \n"
-"       mrs     x17, elr_el1                    \n"
-"       str     x17, [x16, #784]                \n"
-"       mrs     x17, spsr_el1                   \n"
-"       str     x17, [x16, #792]                \n"
-"       mrs     x17, sp_el0                     \n"
-"       str     x17, [x16, #800]                \n"
-"       mrs     x17, tpidr_el0                  \n"
-"       str     x17, [x16, #808]                \n"
+A68N_SAVE_KERNEL
 "       msr     fpcr, xzr                       \n"
 "       msr     fpsr, xzr                       \n"
 "       msr     sp_el0, x4                      \n"
@@ -279,6 +300,113 @@ __asm__(
 "a68n_recover:                                  \n"
 "       mov     x0, #-6                         \n"     /* A68N_E_FAULT, as the 64-bit result */
 "       b       a68n_back                       \n"
+/* An ask: psmac_native_fault sends the SVC's return here, at EL1 with the image's registers as they were (the
+   exception's short context restored, x19-x29 never touched, the SIMD registers not used by the handler's C). Keep
+   them all in a68n_asked and leave the call as if it had returned: native_run sees psmac_native_depth 4. */
+"       .globl a68n_park                        \n"
+"a68n_park:                                     \n"
+"       stp     x16, x17, [sp, #-16]!           \n"
+"       adrp    x16, a68n_asked                 \n"
+"       add     x16, x16, :lo12:a68n_asked      \n"
+"       stp     x0, x1, [x16, #0]               \n"
+"       stp     x2, x3, [x16, #16]              \n"
+"       stp     x4, x5, [x16, #32]              \n"
+"       stp     x6, x7, [x16, #48]              \n"
+"       stp     x8, x9, [x16, #64]              \n"
+"       stp     x10, x11, [x16, #80]            \n"
+"       stp     x12, x13, [x16, #96]            \n"
+"       stp     x14, x15, [x16, #112]           \n"
+"       ldp     x0, x1, [sp], #16               \n"
+"       stp     x0, x1, [x16, #128]             \n"
+"       stp     x18, x19, [x16, #144]           \n"
+"       stp     x20, x21, [x16, #160]           \n"
+"       stp     x22, x23, [x16, #176]           \n"
+"       stp     x24, x25, [x16, #192]           \n"
+"       stp     x26, x27, [x16, #208]           \n"
+"       stp     x28, x29, [x16, #224]           \n"
+"       str     x30, [x16, #240]                \n"
+"       add     x17, x16, #256                  \n"
+"       stp     q0, q1, [x17, #0]               \n"
+"       stp     q2, q3, [x17, #32]              \n"
+"       stp     q4, q5, [x17, #64]              \n"
+"       stp     q6, q7, [x17, #96]              \n"
+"       stp     q8, q9, [x17, #128]             \n"
+"       stp     q10, q11, [x17, #160]           \n"
+"       stp     q12, q13, [x17, #192]           \n"
+"       stp     q14, q15, [x17, #224]           \n"
+"       stp     q16, q17, [x17, #256]           \n"
+"       stp     q18, q19, [x17, #288]           \n"
+"       stp     q20, q21, [x17, #320]           \n"
+"       stp     q22, q23, [x17, #352]           \n"
+"       stp     q24, q25, [x17, #384]           \n"
+"       stp     q26, q27, [x17, #416]           \n"
+"       stp     q28, q29, [x17, #448]           \n"
+"       stp     q30, q31, [x17, #480]           \n"
+"       mrs     x17, fpcr                       \n"
+"       str     x17, [x16, #768]                \n"
+"       mrs     x17, fpsr                       \n"
+"       str     x17, [x16, #776]                \n"
+"       mrs     x17, sp_el0                     \n"
+"       str     x17, [x16, #784]                \n"
+"       mrs     x17, tpidr_el0                  \n"
+"       str     x17, [x16, #792]                \n"
+"       mov     x0, xzr                         \n"
+"       b       a68n_back                       \n"
+/* RESUME: the kernel's registers kept as a68n_enter keeps them, then the asked call's back (x0, its answer, put in
+   a68n_asked[0] by native_resume) and an ERET to the instruction after its SVC */
+"       .balign 16                              \n"
+"       .globl a68n_resume                      \n"
+"a68n_resume:                                   \n"
+A68N_SAVE_KERNEL
+"       adrp    x17, a68n_asked                 \n"
+"       add     x17, x17, :lo12:a68n_asked      \n"
+"       add     x16, x17, #256                  \n"
+"       ldp     q0, q1, [x16, #0]               \n"
+"       ldp     q2, q3, [x16, #32]              \n"
+"       ldp     q4, q5, [x16, #64]              \n"
+"       ldp     q6, q7, [x16, #96]              \n"
+"       ldp     q8, q9, [x16, #128]             \n"
+"       ldp     q10, q11, [x16, #160]           \n"
+"       ldp     q12, q13, [x16, #192]           \n"
+"       ldp     q14, q15, [x16, #224]           \n"
+"       ldp     q16, q17, [x16, #256]           \n"
+"       ldp     q18, q19, [x16, #288]           \n"
+"       ldp     q20, q21, [x16, #320]           \n"
+"       ldp     q22, q23, [x16, #352]           \n"
+"       ldp     q24, q25, [x16, #384]           \n"
+"       ldp     q26, q27, [x16, #416]           \n"
+"       ldp     q28, q29, [x16, #448]           \n"
+"       ldp     q30, q31, [x16, #480]           \n"
+"       ldr     x16, [x17, #768]                \n"
+"       msr     fpcr, x16                       \n"
+"       ldr     x16, [x17, #776]                \n"
+"       msr     fpsr, x16                       \n"
+"       ldr     x16, [x17, #784]                \n"
+"       msr     sp_el0, x16                     \n"
+"       ldr     x16, [x17, #792]                \n"
+"       msr     tpidr_el0, x16                  \n"
+"       ldr     x16, [x17, #800]                \n"
+"       msr     elr_el1, x16                    \n"
+"       mov     x16, #0x3c0                     \n"
+"       msr     spsr_el1, x16                   \n"
+"       ldp     x0, x1, [x17, #0]               \n"
+"       ldp     x2, x3, [x17, #16]              \n"
+"       ldp     x4, x5, [x17, #32]              \n"
+"       ldp     x6, x7, [x17, #48]              \n"
+"       ldp     x8, x9, [x17, #64]              \n"
+"       ldp     x10, x11, [x17, #80]            \n"
+"       ldp     x12, x13, [x17, #96]            \n"
+"       ldp     x14, x15, [x17, #112]           \n"
+"       ldp     x18, x19, [x17, #144]           \n"
+"       ldp     x20, x21, [x17, #160]           \n"
+"       ldp     x22, x23, [x17, #176]           \n"
+"       ldp     x24, x25, [x17, #192]           \n"
+"       ldp     x26, x27, [x17, #208]           \n"
+"       ldp     x28, x29, [x17, #224]           \n"
+"       ldr     x30, [x17, #240]                \n"
+"       ldr     x16, [x17, #128]                \n"
+"       ldr     x17, [x17, #136]                \n"
+"       eret                                    \n"
 );
 
 /* ---- helpers ---- */
@@ -547,6 +675,7 @@ static int arena_init(void)
     uintptr_t phys = mmu_virt2phys((uintptr_t)mem);
     mmu_map(phys, NATIVE_VA + ARENA_IMAGES, NATIVE_BYTES, EL0_RWX, HI_PXN);
     mmu_map(phys + MEM_STACK, NATIVE_VA + ARENA_STACK, NATIVE_STACK, EL0_RWX, HI_PXN | HI_UXN);
+    mmu_map(phys + MEM_STACK2, NATIVE_VA + ARENA_STACK2, NATIVE_STACK, EL0_RWX, HI_PXN | HI_UXN);
     mmu_map(phys + MEM_ENV, NATIVE_VA + ARENA_ENV, 4096u, EL0_RO, HI_PXN);
 
     /* the stubs: instructions are little-endian whatever the data's order */
@@ -559,17 +688,21 @@ static int arena_init(void)
     stub[5] = LE32(0xd65f03c0u);
     stub[6] = LE32(0xd4000061u);                 /* svc #3 */
     stub[7] = LE32(0xd65f03c0u);
+    stub[8] = LE32(0xd4000081u);                 /* svc #4 */
+    stub[9] = LE32(0xd65f03c0u);
     struct a68n_env *env = (struct a68n_env *)(mem + MEM_ENV);
-    env->version = 1;
+    env->version = 2;
     env->log     = (void (*)(const char *, ...))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_LOG);
     env->micros  = (uint64_t (*)(void))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_MICROS);
     env->mac_ptr = (void *(*)(uint32_t, uint32_t))(uintptr_t)(NATIVE_VA + ARENA_ENV + STUB_MAC_PTR);
+    env->ask     = (uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)
+                   (NATIVE_VA + ARENA_ENV + STUB_ASK);
     arm_flush_cache((uintptr_t)(mem + MEM_ENV), 4096u);
     __asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
 
     arena_l1 = &l1_table(1)[(NATIVE_VA >> 30) & 511u];
     arena = mem;
-    kprintf("[NATIVE] arena at %p (EL0): %u KiB for images, a %u KiB stack between guard pages\n",
+    kprintf("[NATIVE] arena at %p (EL0): %u KiB for images, two %u KiB stacks between guard pages\n",
             (void *)NATIVE_VA, NATIVE_BYTES >> 10, NATIVE_STACK >> 10);
     return 1;
 }
@@ -619,8 +752,10 @@ static int native_load(struct a68n_block *b)
     uint32_t crc = crc32_bytes(k, h.size);
     if (h.crc && crc != h.crc) return A68N_E_IMAGE;
 
-    /* the same image again: one more user of the copy already here */
-    for (uint32_t i = 0; i < NATIVE_IMAGES; i++) {
+    /* the same image again: one more user of the copy already here (not for a private one, which keeps state that
+       a second program must not find: a copy of its own each time) */
+    for (uint32_t i = 0; i < NATIVE_IMAGES && !(h.flags & A68N_IMAGE_PRIVATE); i++) {
+        if (images[i].flags & A68N_IMAGE_PRIVATE) continue;
         if (images[i].pages && images[i].crc == crc && images[i].size == h.size && images[i].bytes == bytes
             && images[i].entry == h.entry) {
             images[i].users++;
@@ -645,12 +780,12 @@ static int native_load(struct a68n_block *b)
     struct native_image *im = &images[slot];
     pages_mark((uint32_t)first, npages, 1);
     im->off = (uint32_t)first << 12; im->pages = npages; im->bytes = bytes; im->entry = h.entry; im->crc = crc;
-    im->size = h.size; im->users = 1; im->calls = 0; im->faults = 0;
+    im->size = h.size; im->users = 1; im->calls = 0; im->faults = 0; im->asks = 0; im->flags = h.flags;
     im->seq = next_seq++; if (!next_seq) next_seq = 1;
     images_bytes += npages << 12;
     b->handle = ((uint32_t)im->seq << 8) | (slot + 1u);
-    kprintf("[NATIVE] image %08x loaded: %u bytes of code and data, %u of bss, %u relocations, at %p (EL0)\n",
-            b->handle, h.size, h.bss, h.relocs, (void *)va);
+    kprintf("[NATIVE] image %08x loaded: %u bytes of code and data, %u of bss, %u relocations, at %p (EL0)%s\n",
+            b->handle, h.size, h.bss, h.relocs, (void *)va, (h.flags & A68N_IMAGE_PRIVATE) ? ", private" : "");
     return A68N_OK;
 }
 
@@ -659,7 +794,12 @@ static int native_free(struct a68n_block *b)
     struct native_image *im = image_of(b->handle);
     if (!im) return A68N_E_HANDLE;
     if (--im->users) return A68N_OK;
-    kprintf("[NATIVE] image %08x freed after %u calls (%u stopped)\n", b->handle, im->calls, im->faults);
+    if (asked.im == im) {
+        kprintf("[NATIVE] image %08x freed while its call waited for an answer: the call is dropped\n", b->handle);
+        asked.im = NULL;
+    }
+    kprintf("[NATIVE] image %08x freed after %u calls (%u stopped, %u asks)\n", b->handle, im->calls, im->faults,
+            im->asks);
     images_bytes -= im->pages << 12;
     pages_mark(im->off >> 12, im->pages, 0);
     im->pages = 0;
@@ -677,7 +817,7 @@ static const char *fault_kind(uint64_t esr, uint64_t far)
     case 0x20: return "a jump outside its code (the arena)";
     case 0x22: return "a misaligned PC";
     case 0x24:
-        if (far >= NATIVE_VA && far < NATIVE_VA + ARENA_STACK) return "a stack overflow (the guard page below the stack)";
+        if (far >= NATIVE_VA && far < NATIVE_VA + ARENA_IMAGES) return "a stack overflow (the guard pages round the stacks)";
         return "a bad data address";
     case 0x26: return "a misaligned SP";
     case 0x2c: return "a floating-point trap";
@@ -686,16 +826,16 @@ static const char *fault_kind(uint64_t esr, uint64_t far)
     }
 }
 
-static int native_call(struct a68n_block *b)
+/* a call (resume 0) or the rest of an asked one (resume 1): run the image until it returns, asks or is stopped */
+static int native_run(struct a68n_block *b, struct native_image *im, int resume)
 {
-    struct native_image *im = image_of(b->handle);
-    if (!im) return A68N_E_HANDLE;
-
     uint64_t va = NATIVE_VA + ARENA_IMAGES + im->off;
+    /* a new call runs on the stack a waiting one does not hold */
+    int stack = resume ? asked.stack : (asked.im ? !asked.stack : 0);
     ((struct a68n_env *)(arena + MEM_ENV))->mac_ram = psmac_ram_size();
     native_running = im;
     native_log_lines = 0;
-    im->calls++;
+    if (!resume) im->calls++;
     native_fence();
 
     /* EL0 may not unmask interrupts (UMA), nor sleep in WFI/WFE (nTWI, nTWE) */
@@ -707,8 +847,10 @@ static int native_call(struct a68n_block *b)
     uint64_t t0 = psmac_boot_now_us();
     psmac_native_depth = 1;
     __atomic_store_n(&native_deadline, native_limit_ms ? t0 + (uint64_t)native_limit_ms * 1000u : 0, __ATOMIC_RELEASE);
-    uint64_t r = a68n_enter(va + im->entry, NATIVE_VA + ARENA_ENV, b->sel, b->arg, NATIVE_VA + ARENA_STACK + NATIVE_STACK,
-                            NATIVE_VA + ARENA_ENV + STUB_EXIT);
+    uint64_t r = resume ? a68n_resume()
+                        : a68n_enter(va + im->entry, NATIVE_VA + ARENA_ENV, b->sel, b->arg,
+                                     NATIVE_VA + (stack ? ARENA_STACK2 : ARENA_STACK) + NATIVE_STACK,
+                                     NATIVE_VA + ARENA_ENV + STUB_EXIT);
     __atomic_store_n(&native_deadline, 0, __ATOMIC_RELEASE);
     int how = psmac_native_depth;
     psmac_native_depth = 0;
@@ -725,6 +867,16 @@ static int native_call(struct a68n_block *b)
     }
 
     b->time_us = us > 0xffffffffull ? 0xffffffffu : (uint32_t)us;
+    if (resume || how >= 2)
+        asked.im = NULL;                         /* answered, or the call it belonged to is over */
+    if (how == 4) {                              /* it asks: keep it (a68n_park did) and tell the Mac what it wants */
+        im->asks++;
+        asked.im = im; asked.handle = b->handle; asked.stack = stack; asked.sel = b->sel;
+        b->result_hi = 0; b->result_lo = asked.code;
+        for (int i = 0; i < 5; i++) b->arg[i] = asked.arg[i];
+        b->arg[5] = 0;
+        return A68N_ASKS;
+    }
     if (how >= 2) {
         im->faults++;
         uint64_t at = native_fault_elr;
@@ -763,6 +915,29 @@ static int native_call(struct a68n_block *b)
     return A68N_OK;
 }
 
+static int native_call(struct a68n_block *b)
+{
+    struct native_image *im = image_of(b->handle);
+    if (!im) return A68N_E_HANDLE;
+    if (asked.im == im) {                        /* a new call of an image whose last call still waits: that one is over */
+        kprintf("[NATIVE] image %08x called again while its call waited for an answer: the waiting call is dropped\n",
+                b->handle);
+        asked.im = NULL;
+    }
+    return native_run(b, im, 0);
+}
+
+/* the Mac's answer to an ask: arg[0], which env->ask returns */
+static int native_resume(struct a68n_block *b)
+{
+    struct native_image *im = image_of(b->handle);
+    if (!im) return A68N_E_HANDLE;
+    if (asked.im != im) return A68N_E_STATE;
+    a68n_asked[0] = b->arg[0];
+    b->sel = asked.sel;
+    return native_run(b, im, 1);
+}
+
 static int native_info(struct a68n_block *b)
 {
     uint32_t n = 0;
@@ -793,6 +968,14 @@ int psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr
         case 1: native_log(ctx); return 1;
         case 2: ctx[0] = native_micros(); return 1;
         case 3: ctx[0] = native_mac_ptr((uint32_t)ctx[0], (uint32_t)ctx[1]); return 1;
+        case 4:                                                 /* env->ask: park the call, the Mac answers with RESUME */
+            if (asked.im) { ctx[0] = 0xffffffffu; return 1; }   /* another call already waits (it holds the other stack) */
+            asked.code = (uint32_t)ctx[0];
+            for (int i = 0; i < 5; i++) asked.arg[i] = (uint32_t)ctx[1 + i];
+            a68n_asked[100] = elr;                              /* the instruction after the SVC */
+            psmac_native_depth = 4;
+            native_to(a68n_park);
+            return 1;
         default: break;
         }
     }
@@ -849,11 +1032,12 @@ int psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint3
         case A68N_OP_LOAD: st = native_load(&b); break;
         case A68N_OP_CALL: st = native_call(&b); break;
         case A68N_OP_FREE: st = native_free(&b); break;
+        case A68N_OP_RESUME: st = native_resume(&b); break;
         default:           st = A68N_E_OP; break;
     }
     b.status = (int16_t)st;
     last_status = st;
-    if (st != A68N_OK && st != A68N_E_FAULT && st != A68N_E_TIMEOUT && native_errors_logged < 32) {
+    if (st < 0 && st != A68N_E_FAULT && st != A68N_E_TIMEOUT && native_errors_logged < 32) {
         native_errors_logged++;     /* for the program's author: the Mac sees only the number (faults have their own line) */
         kprintf("[NATIVE] operation %u (handle %08x selector %u) from the block at %08x: status %d\n", b.op, b.handle,
                 b.sel, data, st);

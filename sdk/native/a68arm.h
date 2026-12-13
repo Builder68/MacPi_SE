@@ -36,12 +36,25 @@
 
 /* what the kernel gives the image (psmac_native.h, struct a68n_env); grows at the end only */
 typedef struct A68Env {
-    uint32_t version;                                   /* 1 */
+    uint32_t version;                                   /* 2: ask */
     uint32_t mac_ram;                                   /* bytes of the Mac's RAM */
     void     (*log)(const char *fmt, ...);              /* a line to the Pi's log; printf's %d %u %x %s %p %c (64 a call) */
     uint64_t (*micros)(void);                           /* microseconds since the Pi started */
     void    *(*mac_ptr)(uint32_t addr, uint32_t len);   /* see a68_mac */
+    uint32_t (*ask)(uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);   /* see a68_ask */
 } A68Env;
+
+/* Stop here and ask the Mac (version 2 on, A68NativeStart/Resume in a68native.h): the call answers a68nAsks with
+   code and a0-a4, the Mac does what is asked and resumes the call, and this returns its answer, with every register
+   and the stack as they were. The time limit applies to each part on its own. 0xFFFFFFFF: not now (another call
+   already waits for an answer, or the kernel is older). What the codes mean is the program's own affair. */
+static inline uint32_t a68_ask(const A68Env *env, uint32_t code, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                               uint32_t a4)
+{
+    if (env->version < 2)
+        return 0xffffffffu;
+    return env->ask(code, a0, a1, a2, a3, a4);
+}
 
 /* the Mac's address addr as a pointer the ARM code can use, if all len bytes are the Mac's RAM in one piece
    (a Ptr from NewPtr, a locked Handle's block, a pixel buffer); NULL if not. 24-bit addresses are fine. */

@@ -5,6 +5,9 @@
  *   2  fault: reads an address nothing maps, to show that the call ends with a68nErrFault and the Mac goes on
  *   3  report(view, zoom, micros68k, microsArm, same, iters): one view's result, a line in the Pi's log
  *   20 mandel8(job addr): the same picture in colour, one byte a pixel (mandel_job_run8)
+ *   21 asks(n, ms): asks the Mac n times (code 'ASK1', i), working ms milliseconds before each, and adds up the
+ *      answers; floating point and the callee-saved registers must come through every ask. Returns the sum, or
+ *      0xBAD0000 + what went wrong.
  *   4-19 the crash tests (View > Crash Tests): each misbehaves in one way an ARM program can; the kernel must end the
  *        call (a68nErrFault, or a68nErrTimeout for the loops) or, for 16 and 17, let it finish, and the Mac must go
  *        on. a[0] is the Mac's ROMBase, a[1] a block of the Mac's RAM.
@@ -100,6 +103,31 @@ A68_MAIN(env, sel, a)
             return A68_BAD_ADDRESS;
         mandel_job_run8(j, pix);
         return calls;
+    }
+    case 21: {
+        uint64_t sum = 0, t;
+        double f = 1.0;
+        uint32_t i, n = a[0], ms = a[1];
+        register uint64_t keep __asm__("x23") = 0x5a5a5a5a12345678ull;
+        if (n > 1000 || ms > 1000)
+            return 0xBAD0001;
+        for (i = 0; i < n; i++) {
+            t = env->micros();
+            while (env->micros() - t < (uint64_t)ms * 1000u)
+                f = f * 1.0000001 + 0.0000001;          /* work, in a floating-point register across the ask */
+            __asm__ volatile("" : "+r"(keep));
+            uint32_t v = a68_ask(env, 0x41534B31u, i, n, 0, 0, 0);
+            __asm__ volatile("" : "+r"(keep));
+            if (v == 0xffffffffu)
+                return 0xBAD0002;
+            sum += v;
+        }
+        if (keep != 0x5a5a5a5a12345678ull)
+            return 0xBAD0003;
+        if (!(f > 1.0))
+            return 0xBAD0004;
+        env->log("[NATIVE] demo: %u asks answered, sum %u\n", n, (uint32_t)sum);
+        return sum;
     }
     case 2:
         return *(volatile uint64_t *)(uintptr_t)0x00ff000000000000ull;
