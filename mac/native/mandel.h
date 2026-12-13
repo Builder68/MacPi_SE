@@ -7,7 +7,8 @@
  *
  * Shading: a point inside the set is black; outside, the number of steps it took to escape picks a grey from a
  * 4 x 4 ordered dither, in bands that rise and fall every 32 steps, so the one-bit screens of the compact Macs
- * show the set's contours. */
+ * show the set's contours. In colour (mandel_job_run8) each point is one byte: 0 inside the set, else
+ * 1 + the steps modulo MANDEL_COLOURS, an index into the demo's colour table (demo.c's ramp). */
 #ifndef MANDEL_H
 #define MANDEL_H
 #include <stdint.h>
@@ -27,9 +28,27 @@ struct mandel_job {
 
 static const uint8_t mandel_bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 
-static void mandel_job_run(const struct mandel_job *j, uint8_t *bits)
+#define MANDEL_COLOURS 64
+
+/* the steps the point (cr, ci) takes to leave the circle of radius 2; iters if it never does */
+static inline int32_t mandel_steps(int32_t cr, int32_t ci, int32_t iters)
 {
     const int32_t four = (int32_t)4 << MANDEL_F;
+    int32_t zr = 0, zi = 0, n;
+    for (n = 0; n < iters; n++) {
+        int32_t zr2 = (int32_t)(((int64_t)zr * zr) >> MANDEL_F);
+        int32_t zi2 = (int32_t)(((int64_t)zi * zi) >> MANDEL_F);
+        if (zr2 + zi2 > four)
+            break;
+        zi = (int32_t)(((int64_t)zr * zi) >> (MANDEL_F - 1)) + ci;
+        zr = zr2 - zi2 + cr;
+    }
+    return n;
+}
+
+/* one bit a pixel: rowbytes * 8 >= w */
+static void mandel_job_run(const struct mandel_job *j, uint8_t *bits)
+{
     int32_t x, y, n;
 
     for (y = 0; y < j->h; y++) {
@@ -38,21 +57,31 @@ static void mandel_job_run(const struct mandel_job *j, uint8_t *bits)
         for (x = 0; x < j->rowbytes; x++)
             row[x] = 0;
         for (x = 0; x < j->w; x++) {
-            int32_t cr = j->x0 + x * j->step, zr = 0, zi = 0, band;
-            for (n = 0; n < j->iters; n++) {
-                int32_t zr2 = (int32_t)(((int64_t)zr * zr) >> MANDEL_F);
-                int32_t zi2 = (int32_t)(((int64_t)zi * zi) >> MANDEL_F);
-                if (zr2 + zi2 > four)
-                    break;
-                zi = (int32_t)(((int64_t)zr * zi) >> (MANDEL_F - 1)) + ci;
-                zr = zr2 - zi2 + cr;
-            }
+            int32_t band;
+            n = mandel_steps(j->x0 + x * j->step, ci, j->iters);
             band = n & 31;
             if (band > 15)
                 band = 31 - band;
             if (n == j->iters || mandel_bayer[y & 3][x & 3] < band)
                 row[x >> 3] |= (uint8_t)(0x80 >> (x & 7));
         }
+    }
+}
+
+/* one byte a pixel, a colour table index: rowbytes >= w */
+static void mandel_job_run8(const struct mandel_job *j, uint8_t *pix)
+{
+    int32_t x, y, n;
+
+    for (y = 0; y < j->h; y++) {
+        uint8_t *row = pix + y * j->rowbytes;
+        int32_t ci = j->y0 - y * j->step;
+        for (x = 0; x < j->w; x++) {
+            n = mandel_steps(j->x0 + x * j->step, ci, j->iters);
+            row[x] = n == j->iters ? 0 : (uint8_t)(1 + (n & (MANDEL_COLOURS - 1)));
+        }
+        for (; x < j->rowbytes; x++)
+            row[x] = 0;
     }
 }
 

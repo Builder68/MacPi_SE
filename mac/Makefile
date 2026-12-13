@@ -323,12 +323,25 @@ $(B)/native/demo_arm.elf: $(B)/native/demo_arm.o $(B)/native/a68arm_rt.o $(SDKN)
 	$(ARMLD) -EB -T $(SDKN)/a68arm.ld --emit-relocs --no-warn-rwx-segments -o $@ $(B)/native/demo_arm.o $(B)/native/a68arm_rt.o
 $(B)/native/demo_armc.h: $(B)/native/demo_arm.elf $(SDKN)/mkblob.py
 	$(PY) $(SDKN)/mkblob.py $< -o $(B)/native/demo_arm.armc --c demo_armc $@
-$(B)/native/demo.o: native/demo.c native/mandel.h $(SDKN)/a68native.h $(B)/native/demo_armc.h c/toolbox.h $(B)/toolbox_gen.h
-	$(CC) $(CFLAGS) -I$(B)/native -Inative -c -o $@ $<
-$(B)/native/demo.elf: $(C_KIT) $(B)/native/demo.o c/app.ld
-	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/native/demo.o $(LIBGCC)
+# the demo's Toolbox list is c/traps.txt and native/traps.txt (its colour window), its glue in build/nd/
+$(B)/native_traps.txt: c/traps.txt native/traps.txt
+	@mkdir -p $(B)
+	cat c/traps.txt native/traps.txt > $@
+$(B)/nd/toolbox_glue.s $(B)/nd/toolbox_gen.h: $(B)/native_traps.txt ../tools/mac/mktraps.py
+	@mkdir -p $(B)/nd
+	$(PY) ../tools/mac/mktraps.py $< -s $(B)/nd/toolbox_glue.s -H $(B)/nd/toolbox_gen.h
+$(B)/nd/toolbox_glue.o: $(B)/nd/toolbox_glue.s
+	$(AS) -o $@ $<
+$(B)/nd/libc.o: c/libc.c c/toolbox.h $(B)/nd/toolbox_gen.h
+	$(CC) $(subst -I$(B),-I$(B)/nd,$(CFLAGS)) -c -o $@ $<
+$(B)/native/demo.o: native/demo.c native/mandel.h $(SDKN)/a68native.h $(B)/native/demo_armc.h c/toolbox.h c/screens.h $(B)/nd/toolbox_gen.h
+	$(CC) $(subst -I$(B),-I$(B)/nd,$(CFLAGS)) -I$(B)/native -Inative -c -o $@ $<
+ND_KIT = $(B)/crt0.o $(B)/nd/toolbox_glue.o $(B)/nd/libc.o
+$(B)/native/demo.elf: $(ND_KIT) $(B)/native/demo.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(ND_KIT) $(B)/native/demo.o $(LIBGCC)
+# 1.5 MB: two 768 x 512 colour pictures (the 68k's and the ARM's) and the program
 $(B)/Aurora68-NativeDemo.bin: $(B)/native/demo.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
-	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Native Demo" --creator A68D --size 256 --icons accel -o $@
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Native Demo" --creator A68D --size 1536 --icons accel -o $@
 native: $(B)/Aurora68-Native.bin $(B)/Aurora68-NativeDemo.bin
 .PHONY: native
 

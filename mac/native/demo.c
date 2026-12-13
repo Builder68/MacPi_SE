@@ -10,6 +10,9 @@
  * in Startup Items), it starts the tour by itself. Each view's times also go to the Pi's log ([NATIVE] demo:).
  * View > Crash Tests (or "Crash" in the name) runs seventeen ways an ARM program can misbehave (demo_arm.c), one call each, shows how
  * each ended, and draws the set again to show that the image and the Mac are still fine.
+ * Colour: with a screen of 256 colours or more (the HDMI card), the window opens there and both draw a byte a
+ * pixel, 64 colours by how many steps a point took to escape (demo_arm.c's selector 20), up to 768 x 512; View >
+ * Colour goes back to black and white on the main screen.
  * Without the "Aurora68 Native" extension (or on a kernel without native calls, or in Classic Mode) it says so
  * and draws with the 68k alone.
  */
@@ -27,10 +30,18 @@
 #define V_TOUR   3
 #define V_FAULT  5
 #define V_CRASH  6
+#define V_COLOUR 8
 #define ZMAX     14             /* zoom 2^14 = 16,384: about where 24 fraction bits run out */
 #define TEXT_H   92             /* the lines under the picture */
 
 typedef struct { void *baseAddr; short rowBytes; Rect bounds; } BitMap;
+/* Color QuickDraw's PixMap (Inside Macintosh V-52): CopyBits takes one where a BitMap goes, rowBytes bit 15 set */
+typedef struct {
+	void *baseAddr; short rowBytes; Rect bounds; short pmVersion, packType; long packSize, hRes, vRes;
+	short pixelType, pixelSize, cmpCount, cmpSize; long planeBytes; void *pmTable; long pmReserved;
+} PixMap;
+_Static_assert(sizeof(PixMap) == 50 && __builtin_offsetof(PixMap, pmTable) == 42, "PixMap layout");
+#define CW_MAX 768              /* the colour picture's largest size, 3:2 */
 
 /* the tour: centre (fixed point, made by the compiler) and zoom (a power of two) */
 /* the crash tests (demo_arm.c's selectors 4-19): what each does, and what the kernel must answer */
@@ -75,12 +86,18 @@ static void *win, *m_apple, *m_view;
 static unsigned char pbuf[256];
 static uint8_t *pic68, *picarm;
 static short pw, ph, rowb;
+static short colour;            /* drawing a byte a pixel in a colour window */
+static char **colgd;            /* the colour screen's GDevice (8 bits or more), or 0 */
+static char **ctab;             /* the picture's colour table: 0 black (in the set), 1-64 the escape bands */
+static long buf_size;
 static A68NHandle arm;
 static short have_arm, quit, run68 = 1, has_us, touring = -1, view = -1;
 static long cx, cy;             /* the centre, fixed point */
 static short zoom;              /* log2 of the zoom */
 static unsigned long us68, usarm, hello, tour_next;
 static short same, st_load, st_call, st_fault = 1, shown68;
+
+static void open_window(short want_colour);
 
 static void num(char **p, unsigned long v)
 {
@@ -155,14 +172,15 @@ static void run(void)
 	shown68 = run68 || !have_arm;
 	if (shown68) {
 		unsigned long t0 = now_us();
-		mandel_job_run(&j68, pic68);
+		if (colour) mandel_job_run8(&j68, pic68);
+		else mandel_job_run(&j68, pic68);
 		us68 = now_us() - t0;
 	}
 	if (have_arm) {
 		unsigned long args[6], hi;
 		job_for(&jarm, picarm);
 		args[0] = (unsigned long)&jarm;
-		st_call = A68NativeCallv(arm, 1, args, 1, &hi, &r, &usarm);
+		st_call = A68NativeCallv(arm, colour ? 20 : 1, args, 1, &hi, &r, &usarm);
 		same = shown68 && st_call == a68nOK && memcmp(pic68, picarm, (unsigned long)rowb * ph) == 0;
 		args[0] = (unsigned long)(view < 0 ? 99 : view);
 		args[1] = 1UL << zoom;
@@ -181,9 +199,21 @@ static void draw(void)
 	Rect pr = *PORT_RECT(win), dst;
 	short y = (short)(ph + 26);
 	BitMap bm;
+	PixMap pm;
 	bm.baseAddr = have_arm && st_call == a68nOK ? picarm : pic68;
 	bm.rowBytes = rowb;
 	set_rect(&bm.bounds, 0, 0, pw, ph);
+	if (colour) {
+		memset(&pm, 0, sizeof pm);
+		pm.baseAddr = bm.baseAddr;
+		pm.rowBytes = (short)(rowb | 0x8000);
+		pm.bounds = bm.bounds;
+		pm.hRes = pm.vRes = 0x480000L;      /* 72 dpi */
+		pm.pixelSize = 8;
+		pm.cmpCount = 1;
+		pm.cmpSize = 8;
+		pm.pmTable = ctab;
+	}
 	set_rect(&dst, 8, 8, 8 + pw, 8 + ph);
 	EraseRect(&pr);
 	if (tests_shown) {
@@ -215,7 +245,7 @@ static void draw(void)
 		line(y + 48, "Click in the window to see the picture.");
 		return;
 	}
-	CopyBits(&bm, (char *)win + 2, &bm.bounds, &dst, 0, 0);
+	CopyBits(colour ? (void *)&pm : (void *)&bm, (char *)win + 2, &bm.bounds, &dst, 0, 0);
 	TextFont(0);
 	TextSize(12);
 
@@ -323,6 +353,10 @@ static void do_menu(long mr)
 		} else if (item == V_CRASH && have_arm) {
 			touring = -1;
 			run_tests();
+		} else if (item == V_COLOUR) {
+			open_window(!colour);
+			run();
+			draw();
 		} else if (item == V_FAULT && have_arm) {
 			unsigned long r;
 			st_fault = A68NativeCall(arm, 2, 0, 0, 0, 0, &r);
@@ -357,6 +391,100 @@ static void click(Point where)
 	draw();
 }
 
+/* the active screen of 256 colours or more with the most pixels (Color QuickDraw only) */
+static char **find_colour_screen(void)
+{
+	char **g, **best = 0;
+	long most = 0;
+	if (!scr_has_cqd())
+		return 0;
+	for (g = *(char ***)0x8A8; g && *g; g = *(char ***)(*g + 30)) {
+		char *gd = *g, **pmh = *(char ***)(gd + 22);
+		Rect *r = (Rect *)(gd + 34);
+		long area = (long)(r->right - r->left) * (r->bottom - r->top);
+		if (!(*(unsigned short *)(gd + 20) & 0x8000) || !pmh || !*pmh || *(short *)(*pmh + 32) < 8)
+			continue;
+		if (area > most) { most = area; best = g; }
+	}
+	return best;
+}
+
+/* NewHandle ($A122, size in D0, the handle back in A0) */
+static char **new_handle(long size)
+{
+	char **h;
+	__asm__ volatile("move.l %1,%%d0\n\t.short 0xA122\n\tmove.l %%a0,%0"
+	                 : "=g"(h) : "g"(size) : "d0", "d1", "d2", "a0", "a1", "memory");
+	return h;
+}
+
+/* the colour table: black for the set, then 64 colours round a loop of five (deep blue, sky, white, orange, dark) */
+static char **make_ctab(void)
+{
+	static const unsigned char key[6][3] = {
+		{ 0, 7, 100 }, { 32, 107, 203 }, { 237, 255, 255 }, { 255, 170, 0 }, { 0, 2, 0 }, { 0, 7, 100 } };
+	char **h = new_handle(8 + 8 * (1 + MANDEL_COLOURS));
+	unsigned short *c;
+	short k, n;
+	if (!h)
+		return 0;
+	*(long *)*h = GetCTSeed();          /* ctSeed */
+	c = (unsigned short *)(*h + 4);
+	c[0] = 0;                           /* ctFlags: a picture's table, not a device's */
+	c[1] = MANDEL_COLOURS;              /* ctSize: entries - 1 */
+	c += 2;
+	c[0] = 0; c[1] = c[2] = c[3] = 0;   /* 0: black */
+	for (k = 0; k < MANDEL_COLOURS; k++) {
+		short pos = (short)(k * 5), seg = (short)(pos / MANDEL_COLOURS), f = (short)(pos % MANDEL_COLOURS);
+		c += 4;
+		c[0] = (unsigned short)(k + 1);
+		for (n = 0; n < 3; n++) {
+			int a = key[seg][n], b = key[seg + 1][n];
+			c[1 + n] = (unsigned short)((a + (b - a) * f / MANDEL_COLOURS) * 257);
+		}
+	}
+	return h;
+}
+
+/* size the picture and open the window: in colour on the colour screen, else in black and white on the main one */
+static void open_window(short want_colour)
+{
+	Rect room, b;
+	short maxh, maxw, cap;
+	int is_main = 1;
+	if (win) {
+		DisposeWindow(win);
+		win = 0;
+	}
+	colour = want_colour && colgd && ctab;
+	if (colour) {
+		is_main = colgd == *(char ***)0x8A4;
+		room = scr_room((Rect *)(*colgd + 34), is_main);
+	} else {
+		Rect scr[SCR_MAX];
+		scr_list(scr);
+		room = scr_room(&scr[0], 1);
+	}
+	/* 3:2, as big as the screen allows up to 768 x 512 in colour, 384 x 256 in black and white, a multiple of 32 wide */
+	cap = colour ? CW_MAX : 384;
+	maxh = (short)(room.bottom - room.top - TEXT_H - 16);
+	maxw = (short)(room.right - room.left - 16);
+	pw = cap;
+	if (pw > maxw) pw = maxw;
+	if (pw > maxh * 3 / 2) pw = (short)(maxh * 3 / 2);
+	pw &= ~31;
+	if (pw < 128) pw = 128;
+	ph = (short)(pw * 2 / 3);
+	rowb = (short)(colour ? pw : pw / 8);
+	set_rect(&b, room.left + 8, room.top + 8, room.left + 8 + pw + 16, room.top + 8 + ph + TEXT_H + 8);
+	if (colour)
+		win = NewCWindow(0, &b, pstr(pbuf, "Aurora68 Native Demo"), 1, documentProc, (void *)-1, 1, 0);
+	else
+		win = NewWindow(0, &b, pstr(pbuf, "Aurora68 Native Demo"), 1, documentProc, (void *)-1, 1, 0);
+	SetPort(win);
+	CheckItem(m_view, V_COLOUR, colour);
+}
+
 /* is this word in the program's name (CurApName, $910)? */
 static short named(const char *w)
 {
@@ -376,8 +504,7 @@ int main(void)
 	unsigned char t[2] = { 1, 0x14 };
 	void *m;
 	EventRecord ev;
-	Rect scr[SCR_MAX], room, b;
-	short maxh, maxw;
+	long mono;
 
 	m_apple = NewMenu(M_APPLE, t);
 	AppendMenu(m_apple, pstr(pbuf, "(Aurora68 Native Demo;(-"));
@@ -387,32 +514,32 @@ int main(void)
 	AppendMenu(m, pstr(pbuf, "Quit/Q"));
 	InsertMenu(m, 0);
 	m_view = NewMenu(M_VIEW, pstr(pbuf, "View"));
-	AppendMenu(m_view, pstr(pbuf, "Run on the 68k too/K;The Whole Set/W;Tour/T;(-;A Call That Faults/F;Crash Tests/X"));
+	AppendMenu(m_view, pstr(pbuf, "Run on the 68k too/K;The Whole Set/W;Tour/T;(-;A Call That Faults/F;Crash Tests/X;(-;Colour/C"));
 	CheckItem(m_view, V_68K, 1);
 	InsertMenu(m_view, 0);
 	DrawMenuBar();
 
-	/* the picture: 3:2, as big as the main screen allows up to 384 x 256, a multiple of 32 wide */
-	scr_list(scr);
-	room = scr_room(&scr[0], 1);
-	maxh = (short)(room.bottom - room.top - TEXT_H - 16);
-	maxw = (short)(room.right - room.left - 16);
-	pw = 384;
-	if (pw > maxw) pw = maxw;
-	if (pw > maxh * 3 / 2) pw = (short)(maxh * 3 / 2);
-	pw &= ~31;
-	if (pw < 128) pw = 128;
-	ph = (short)(pw * 2 / 3);
-	rowb = (short)(pw / 8);
-	set_rect(&b, room.left + 8, room.top + 8, room.left + 8 + pw + 16, room.top + 8 + ph + TEXT_H + 8);
-
+	/* the two pictures, allocated once at the larger of the two modes' sizes (the colour one when there is a
+	   colour screen and room for it, else black and white's 384 x 256 bits) */
 	has_us = LM_SYSVERSION >= 0x700;
-	pic68 = mac_newptr((long)rowb * ph);
-	picarm = mac_newptr((long)rowb * ph);
+	colgd = find_colour_screen();
+	if (colgd)
+		ctab = make_ctab();
+	mono = 384L / 8 * 256;
+	buf_size = colgd && ctab ? (long)CW_MAX * (CW_MAX * 2 / 3) : mono;
+	pic68 = mac_newptr(buf_size);
+	picarm = pic68 ? mac_newptr(buf_size) : 0;
+	if (!picarm && buf_size > mono) {               /* not enough memory for colour: black and white */
+		colgd = 0;
+		buf_size = mono;
+		if (!pic68) pic68 = mac_newptr(buf_size);
+		picarm = mac_newptr(buf_size);
+	}
 	if (!pic68 || !picarm)
 		return 0;
-	win = NewWindow(0, &b, pstr(pbuf, "Aurora68 Native Demo"), 1, documentProc, (void *)-1, 1, 0);
-	SetPort(win);
+	if (!colgd)
+		DisableItem(m_view, V_COLOUR);
+	open_window(1);
 
 	st_load = a68nErrNone;
 	if (A68NativeAvailable()) {

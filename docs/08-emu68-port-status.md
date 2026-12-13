@@ -9043,3 +9043,18 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      emulates both processors, so none of these ratios is a real Pi's. Not tested: a real Pi (in particular that the
      broadcast TLB invalidate stops a tight loop on a Cortex-A53/A72 as promptly as in QEMU), 32-bit mode, the SE's
      screen size, `mac.native.limit=0`.
+
+194. **The native demo in colour (13 December 2026).** The owner asked for the demo in colour. On the SE board colour
+   exists only on the HDMI screen (thousands or millions on the owner's 2560 x 1440 monitor; the SE's own screen is
+   one bit), so the demo looks for the active screen of 8 bits or more with the most pixels (DeviceList, the
+   GDevice's pixel map) and, when there is one, opens a colour window there (NewCWindow) and draws a byte a pixel:
+   0 for the set, 1-64 by the number of steps a point took to escape, through a colour table of its own (a loop of
+   deep blue, sky, white, orange and near-black) handed to CopyBits in a PixMap. The ARM half has selector 20 for
+   it (`mandel_job_run8` in `mandel.h`, the same arithmetic as the one-bit picture's, now shared as
+   `mandel_steps`). Up to 768 x 512 (3:2, a multiple of 32), so the program's partition grew from 256 to 1536 KB;
+   with too little memory it stays in black and white. View > Colour goes back and forth. Its Toolbox list is the
+   C kit's plus `native/traps.txt`, glue in `build/nd/` as Aurora68 Play's is in `build/pp/`.
+   - *Tested (QEMU, solo board, 640 x 480 at 256 colours set by Aurora68 Depth 8 in Startup Items, kernel
+     git:b0f32d2).* The tour in colour at 480 x 320: identical pictures on both processors in all seven views, 68k
+     102-790 ms, ARM 14-186 ms. Not tested: thousands or millions (CopyBits maps the 64 colours exactly there, where
+     at 256 it takes the nearest of the System's palette), the SE board's two screens, a real Pi.

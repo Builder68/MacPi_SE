@@ -5,6 +5,8 @@ AArch64, called like a Toolbox routine. Aurora68 Native Demo (`mac/native/`) dra
 both, zooms into it, takes a tour of seven places, and times each: in QEMU the ARM half is four to eight times
 as fast as the 68k under the JIT. QEMU emulates both, so those figures say little about a real Pi, where the
 gap should be larger: the kernel's 68k emulation pays for every memory access a native loop does not.
+With a screen of 256 colours or more (on the SE board, the HDMI screen) it draws in colour there, a byte a pixel
+in 64 colours, up to 768 x 512; View > Colour switches between that and black and white on the main screen.
 
 The ARM code runs **on core 0, the core that runs the 68k, and the 68k waits** for it. A call is synchronous,
 like a trap: nothing else on the Mac runs (no interrupts, no VBL tasks, no sound callbacks) until it returns.

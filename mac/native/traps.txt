@@ -1,0 +1,4 @@
+# Aurora68 Native Demo's colour calls (Color QuickDraw, Inside Macintosh V), added to c/traps.txt for the
+# demo's own glue in build/nd/, so that the other C programs' binaries do not change
+AA45 p NewCWindow(void *storage:l, const Rect *bounds:l, const unsigned char *title:l, int visible:b, int procID:w, void *behind:l, int goAway:b, long refCon:l)
+AA28 l GetCTSeed()

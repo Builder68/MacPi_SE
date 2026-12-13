@@ -4,6 +4,7 @@
  *   1  mandel(job): the picture the job describes (struct mandel_job in the Mac's memory) into its bitmap
  *   2  fault: reads an address nothing maps, to show that the call ends with a68nErrFault and the Mac goes on
  *   3  report(view, zoom, micros68k, microsArm, same, iters): one view's result, a line in the Pi's log
+ *   20 mandel8(job addr): the same picture in colour, one byte a pixel (mandel_job_run8)
  *   4-19 the crash tests (View > Crash Tests): each misbehaves in one way an ARM program can; the kernel must end the
  *        call (a68nErrFault, or a68nErrTimeout for the loops) or, for 16 and 17, let it finish, and the Mac must go
  *        on. a[0] is the Mac's ROMBase, a[1] a block of the Mac's RAM.
@@ -87,6 +88,17 @@ A68_MAIN(env, sel, a)
         if (!bits)
             return A68_BAD_ADDRESS;
         mandel_job_run(j, bits);
+        return calls;
+    }
+    case 20: {
+        const struct mandel_job *j = a68_mac(env, a[0], sizeof *j);
+        uint8_t *pix;
+        if (!j || j->w <= 0 || j->h <= 0 || j->w > j->rowbytes || j->iters <= 0)
+            return A68_BAD_ADDRESS;
+        pix = a68_mac(env, j->bits, (uint32_t)(j->rowbytes * j->h));
+        if (!pix)
+            return A68_BAD_ADDRESS;
+        mandel_job_run8(j, pix);
         return calls;
     }
     case 2:
