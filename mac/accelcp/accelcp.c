@@ -5,7 +5,7 @@
  * of the compact Macs' time instead (emu68/src/psmac/psmac_accel.c), and can make the whole machine one of that time
  * (psmac_classic.c): its memory, its FPU, the newest System it ran, and none of what the Pi adds. This panel talks to
  * the kernel through a block in the card's input page (struct alice_accel_set, alice_psmac.h, version 2), as Aurora68
- * Mouse does. Three pages, chosen by the tabs at the top (or Tab):
+ * Mouse does. Four pages, chosen by the tabs at the top (or Tab):
  *   Speed           the cards, None (full speed) first; the clock (a step of 1 MHz) and the calibration (5 %); the
  *                   rate asked and measured; each card's year, price, memory and System. A change applies at once and
  *                   is kept in aurora68-accel.txt.
@@ -13,6 +13,10 @@
  *                   what to do with a System newer than the machine ran (not start from it, name it, or nothing);
  *                   what the Pi adds, each to leave out (WiFi, Bluetooth, the HDMI screen...). Those are decided when
  *                   the Pi starts: the choice is kept in aurora68-classic.txt and Restart applies it.
+ *   Features        what the Pi adds, left out at every start and at any speed, Classic mode or not (WiFi,
+ *                   Bluetooth...: aurora68-classic.txt's alwaysoff=, Restart applies it), and whether programs may run
+ *                   native ARM code (Aurora68 Native: Quake, sdk/native/mkdual.py's builds), which applies at once.
+ *                   Block version 3 (13 December 2026).
  *   Disk            the disk images at the Pi's speed or a period drive's (psmac_disktime.c, docs/08 item 187), its
  *                   facts and a meter; applies at once, kept in aurora68-accel.txt. The kernel's page for it is
  *                   struct psmb_drives at window + 0x5B000 (psmb.h).
@@ -51,7 +55,7 @@ struct accset {
 	unsigned long s_on, s_ram_mb, s_off, s_os, s_fpu;
 	unsigned long preq_seq, preq_on, preq_ram_mb, preq_off, preq_os, preq_fpu;
 	unsigned long pack_seq, p_saved;
-	unsigned long p_res[4];
+	unsigned long s_always, p_always, preq_always, p_native;    /* version 3 */
 	struct card list[CARDS];
 };
 #define ACC_MAGIC 0x41364143UL                      /* 'A6AC' */
@@ -68,6 +72,12 @@ struct accset {
 #define CLS_HDMI 4
 #define OFF_ALL ((1UL << NFEAT) - 1)
 #define OFF_DEFAULT (OFF_ALL & ~CLS_ETH)
+#define CLS_NATIVE (1UL << 12)                      /* in s_always / p_always: native ARM calls refused */
+#define CLS_SET 0x80000000UL                        /* preq_always: sent by this panel */
+#define NAT_ON 1UL                                  /* p_native */
+#define NAT_CMDLINE 2UL
+#define NAT_CLASSIC 4UL
+#define NAT_PANEL 8UL
 static const char *const feat_label[NFEAT] = {
 	"WiFi", "Bluetooth", "USB (all of it)", "Wired Ethernet", "HDMI second screen", "Sound card",
 	"Sound on HDMI", "Video decoder card", "USB disks", "Mac Exchange disk", "Remote control", "Wheel, new pointer"
@@ -86,7 +96,8 @@ static volatile struct accset *blk(void) { return (volatile struct accset *)(win
 static void *dlg;
 static short nitems;
 static short have;                                  /* the kernel answers with a version 2 block */
-static short page;                                  /* 0 Speed, 1 Classic Mode, 2 Disk */
+static short have3;                                 /* ...version 3: the Features page */
+static short page;                                  /* 0 Speed, 1 Classic Mode, 2 Disk, 3 Features */
 static short ncards;
 static short sel;                                   /* 0 none, 1.. a card */
 static long khz, scale = 100;
@@ -94,6 +105,7 @@ static unsigned long seq, shown_measured = 0xffffffffUL, shown_waited = 0xffffff
 static short saved_shown = -1, have_shown = -1;
 /* the Classic Mode page's choice (for the next start), sent once the clicks stop */
 static unsigned long w_on, w_ram, w_off, w_os, w_fpu;
+static unsigned long w_always;                      /* the Features page's (alwaysoff=, CLS_NATIVE) */
 static unsigned long pseq;
 static short dirty;
 static unsigned long dirty_at;
@@ -217,10 +229,10 @@ static unsigned long os_limit(void)
 }
 
 /* ---- the tabs and the header ---- */
-#define PAGES 3
-static void tab_rect(short i, Rect *r)                /* Speed, Classic Mode, Disk */
+#define PAGES 4
+static void tab_rect(short i, Rect *r)                /* Speed, Classic Mode, Disk, Features */
 {
-	static const short x[PAGES + 1] = { 8, 68, 164, 216 };
+	static const short x[PAGES + 1] = { 8, 66, 158, 204, 272 };
 	rect(r, (short)(L + x[i]), 46, (short)(L + x[i + 1] - 4), 61);
 }
 static void draw_tabs(void)
@@ -232,14 +244,12 @@ static void draw_tabs(void)
 		FrameRoundRect(&r, 8, 8);
 		small();
 		TextFace(1);
-		const char *s = i == 2 ? "Disk" : i ? "Classic Mode" : "Speed";
+		static const char *const tab_label[PAGES] = { "Speed", "Classic Mode", "Disk", "Features" };
+		const char *s = tab_label[i];
 		str_at((short)((r.left + r.right - width(s)) / 2), (short)(r.top + 11), s);
 		normal();
 		if (i == page) InvertRoundRect(&r, 8, 8);
 	}
-	small();
-	if (have) str_at((short)(L + 224), 57, blk()->p_on ? "Classic: on" : "Classic: off");
-	normal();
 }
 static void draw_header(void)
 {
@@ -252,7 +262,8 @@ static void draw_header(void)
 	TextFace(1);
 	str_at((short)(L + 50), 20, "Aurora68 Accelerator");
 	small();
-	str_at((short)(L + 50), 33, page == 2 ? "Disk images at the speed of a drive of the time" :
+	str_at((short)(L + 50), 33, page == 3 ? "What the Pi adds, at any speed; ARM code" :
+	       page == 2 ? "Disk images at the speed of a drive of the time" :
 	       page ? "Your Mac as it was, with a card of its time" : "The 68k at a vintage accelerator card's speed");
 	normal();
 	hline(42);
@@ -600,6 +611,12 @@ static int pending(void)                              /* the file holds somethin
 	return s_ram != b->p_ram_mb || b->s_off != b->p_off || b->s_os != b->p_os ||
 	       ((card_at(machine())->kind & KIND_FPUOPT) && b->s_fpu != b->p_fpu) || b->p_card != (unsigned long)machine();
 }
+static int f_pending(void)                            /* the Features page's list differs from this start's */
+{
+	volatile struct accset *b = blk();
+	return have3 && ((b->s_always ^ b->p_always) & ~CLS_NATIVE) != 0;
+}
+static int pending_any(void) { return pending() || f_pending(); }
 static void p_draw_ram(void)
 {
 	Rect r; p_ram_rect(&r);
@@ -724,7 +741,7 @@ static void p_draw_status(void)
 	str_at(r.left, (short)(r.top + 19), c);
 	normal();
 	Rect rs; p_restart_rect(&rs);
-	button(&rs, "Restart", pending() && !dirty);
+	button(&rs, "Restart", pending_any() && !dirty);
 }
 static void draw_classic(void)
 {
@@ -752,7 +769,13 @@ static void draw_classic(void)
 	shown_sig = 0xffffffffUL;
 }
 
-static void classic_send_later(void) { dirty = 1; dirty_at = LM_TICKS; p_draw_status(); }
+static void f_draw_status(void);
+static void classic_send_later(void)
+{
+	dirty = 1;
+	dirty_at = LM_TICKS;
+	if (page == 3) f_draw_status(); else p_draw_status();
+}
 static void classic_send(void)
 {
 	volatile struct accset *b = blk();
@@ -763,6 +786,7 @@ static void classic_send(void)
 	b->preq_off = w_off;
 	b->preq_os = w_os;
 	b->preq_fpu = w_fpu;
+	if (have3) b->preq_always = w_always | CLS_SET;
 	b->preq_seq = ++pseq;
 	mlog("classic: on, off", (long)w_on, (long)w_off);
 }
@@ -839,10 +863,133 @@ static void hit_classic(Point pt)
 		}
 	}
 	p_restart_rect(&r);
-	if (inside(pt, &r) && pending() && !dirty && track_button(&r)) {
+	if (inside(pt, &r) && pending_any() && !dirty && track_button(&r)) {
 		mlog("restart for Classic mode: on, off", (long)b->s_on, (long)b->s_off);
 		info(12, 0, 0);                             /* PSMB_INFO_DISPRESTART: the Pi restarts with the Mac */
 		ShutDown(2);                                /* ShutDwnStart: programs quit, disks put away, then the restart */
+	}
+}
+
+/* ======== the Features page: at any speed ======== */
+static void f_native_rect(Rect *r) { rect(r, (short)(L + 8), 66, (short)(L + 250), 77); }
+static void f_feat_rect(short i, Rect *r)
+{
+	short col = (short)(i / 6), row = (short)(i % 6);
+	rect(r, (short)(L + 8 + col * 146), (short)(134 + row * ROW), (short)(L + 8 + col * 146 + 140), (short)(134 + (row + 1) * ROW));
+}
+static void f_draw_native_now(void)
+{
+	Rect r; rect(&r, (short)(L + 6), 103, (short)(L + 296), 116);
+	EraseRect(&r);
+	volatile struct accset *b = blk();
+	unsigned long n = b->p_native;
+	const char *t = !n ? "Now: not known yet." :
+	                (n & NAT_ON) ? "Now: on. Programs that have it use the ARM." :
+	                (n & NAT_CMDLINE) ? "Now: off in cmdline.txt (mac.native, mac.mmu)." :
+	                (n & NAT_CLASSIC) ? "Now: off, as Classic mode is on." :
+	                "Now: off. Programs run their 68k code.";
+	small();
+	TextFace(1);
+	str_at((short)(L + 21), 113, t);
+	normal();
+}
+static void f_draw_status(void)
+{
+	Rect r; rect(&r, (short)(L + 6), 244, (short)(L + 220), 268);
+	EraseRect(&r);
+	volatile struct accset *b = blk();
+	const char *a, *c = "";
+	if (!have3) {
+		a = "This page needs a newer Aurora68";
+		c = "kernel (block version 3).";
+	} else if (dirty || b->pack_seq != pseq) {
+		a = "Saving...";
+	} else if ((w_always & CLS_BT) && (b->p_input & 1)) {
+		a = "A Bluetooth keyboard or mouse is in use:";
+		c = "without Bluetooth, use the Mac's ADB ones.";
+	} else if ((w_always & CLS_USB) && (b->p_input & 2)) {
+		a = "A USB keyboard or mouse is in use:";
+		c = "without USB, use the Mac's ADB ones.";
+	} else if (f_pending()) {
+		a = (b->p_flags & F_NOCARD) || b->p_saved == 2 ? "The SD card cannot keep it." : "Kept on the SD card.";
+		c = "Restart to use it: it is set as the Pi starts.";
+	} else if (b->p_always & ~CLS_NATIVE) {
+		a = "The ticked ones are left out now.";
+		c = "Untick and Restart to bring them back.";
+	} else {
+		a = "Nothing is left out at full speed.";
+		c = "Tick what to leave out, then Restart.";
+	}
+	small();
+	str_at(r.left, (short)(r.top + 9), a);
+	str_at(r.left, (short)(r.top + 19), c);
+	normal();
+	Rect rs; p_restart_rect(&rs);
+	button(&rs, "Restart", have3 && pending_any() && !dirty);
+}
+static void f_draw_feats(void)
+{
+	unsigned long flags = have ? blk()->p_flags : 0;
+	for (short i = 0; i < NFEAT; i++) {
+		Rect f; f_feat_rect(i, &f);
+		int usable = have3 && !(i == CLS_HDMI && !(flags & F_COMPACT));
+		checkbox(f.left, f.top, feat_label[i], (w_always >> i) & 1, usable, 0);
+	}
+}
+static void draw_features(void)
+{
+	Rect r; f_native_rect(&r);
+	checkbox(r.left, r.top, "Programs may run native ARM code", !(w_always & CLS_NATIVE), have3, 1);
+	small();
+	str_at((short)(L + 21), 89, "Programs built for Aurora68 Native (Quake, dual");
+	str_at((short)(L + 21), 99, "builds) run on the Pi's ARM core. Applies at once.");
+	normal();
+	if (have3) f_draw_native_now();
+	hline(119);
+	small();
+	TextFace(1);
+	str_at((short)(L + 8), 130, "Leave out at every start, at any speed:");
+	normal();
+	f_draw_feats();
+	small();
+	str_at((short)(L + 8), 212, "Classic mode leaves out its own list as well");
+	str_at((short)(L + 8), 222, "(the Classic Mode page). WiFi, Bluetooth and USB");
+	str_at((short)(L + 8), 232, "keyboards: keep a way to type and point.");
+	normal();
+	hline(242);
+	f_draw_status();
+	shown_sig = 0xffffffffUL;
+}
+static void hit_features(Point pt)
+{
+	Rect r;
+	volatile struct accset *b = blk();
+	if (!have3) return;
+	f_native_rect(&r);
+	if (inside(pt, &r)) {
+		w_always ^= CLS_NATIVE;
+		checkbox(r.left, r.top, "Programs may run native ARM code", !(w_always & CLS_NATIVE), 1, 1);
+		mlog("native ARM calls: off", (long)((w_always & CLS_NATIVE) != 0), 0);
+		classic_send();                             /* at once: the kernel applies it now */
+		f_draw_status();
+		return;
+	}
+	for (short i = 0; i < NFEAT; i++) {
+		f_feat_rect(i, &r);
+		if (inside(pt, &r)) {
+			if (i == CLS_HDMI && !(b->p_flags & F_COMPACT)) return;
+			w_always ^= 1UL << i;
+			checkbox(r.left, r.top, feat_label[i], (w_always >> i) & 1, 1, 0);
+			classic_send_later();
+			f_draw_status();
+			return;
+		}
+	}
+	p_restart_rect(&r);
+	if (inside(pt, &r) && pending_any() && !dirty && track_button(&r)) {
+		mlog("restart for the features left out:", (long)b->s_always, 0);
+		info(12, 0, 0);                             /* PSMB_INFO_DISPRESTART: the Pi restarts with the Mac */
+		ShutDown(2);
 	}
 }
 
@@ -1029,7 +1176,7 @@ static void draw_page(void)
 {
 	Rect r; rect(&r, (short)(L + 4), 63, (short)(L + 296), 268);
 	EraseRect(&r);
-	if (page == 2) draw_disk(); else if (page) draw_classic(); else draw_speed();
+	if (page == 3) draw_features(); else if (page == 2) draw_disk(); else if (page) draw_classic(); else draw_speed();
 }
 static void draw_all(void)
 {
@@ -1040,12 +1187,14 @@ static unsigned long classic_sig(void)                 /* what the Classic Mode 
 {
 	volatile struct accset *b = blk();
 	return b->p_sysversion ^ (b->p_refused << 12) ^ (b->p_lenient << 28) ^ (b->p_input << 30) ^ (b->p_saved << 24) ^
-	       (b->pack_seq << 16) ^ (b->s_on << 2) ^ (b->p_on << 1) ^ (b->s_off << 4);
+	       (b->pack_seq << 16) ^ (b->s_on << 2) ^ (b->p_on << 1) ^ (b->s_off << 4) ^
+	       (have3 ? (b->s_always << 3) ^ (b->p_always << 5) ^ (b->p_native << 26) : 0);
 }
 static void read_kernel(void)
 {
 	volatile struct accset *b = blk();
 	have = b->magic == ACC_MAGIC && b->version >= 2;
+	have3 = have && b->version >= 3;
 	if (!have) return;
 	ncards = (short)(b->cards > CARDS ? CARDS : b->cards);
 	sel = (short)(b->cur_card <= (unsigned long)ncards ? b->cur_card : 0);
@@ -1054,6 +1203,7 @@ static void read_kernel(void)
 	if (scale < 10 || scale > 1000) scale = 100;
 	seq = b->req_seq > b->ack_seq ? b->req_seq : b->ack_seq;
 	w_on = b->s_on; w_ram = b->s_ram_mb; w_off = b->s_off; w_os = b->s_os; w_fpu = b->s_fpu;
+	w_always = have3 ? b->s_always : 0;
 	pseq = b->preq_seq > b->pack_seq ? b->preq_seq : b->pack_seq;
 	dirty = 0;
 }
@@ -1084,7 +1234,7 @@ long c_cdev(long message, long item, long numItems, EventRecord *ev, void *dialo
 		}
 		if (page == 2) { hit_disk(pt); return 0; }
 		if (!have) return 0;
-		if (page) hit_classic(pt); else hit_speed(pt);
+		if (page == 3) hit_features(pt); else if (page) hit_classic(pt); else hit_speed(pt);
 		return 0;
 	}
 	case keyEvtDev: {                                 /* the arrow keys move through the list; Tab changes page */
@@ -1120,7 +1270,12 @@ long c_cdev(long message, long item, long numItems, EventRecord *ev, void *dialo
 			return 0;
 		}
 		if (!have) return 0;
-		if (dirty && LM_TICKS - dirty_at >= 30) { classic_send(); if (page) p_draw_status(); }
+		if (dirty && LM_TICKS - dirty_at >= 30) { classic_send(); if (page == 3) f_draw_status(); else if (page) p_draw_status(); }
+		if (page == 3) {
+			unsigned long sig = classic_sig();
+			if (sig != shown_sig) { shown_sig = sig; if (have3) f_draw_native_now(); f_draw_status(); }
+			return 0;
+		}
 		if (page) {
 			unsigned long sig = classic_sig();
 			if (sig != shown_sig) { shown_sig = sig; draw_tabs(); p_draw_os(); p_draw_status(); }

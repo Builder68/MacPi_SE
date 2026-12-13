@@ -145,7 +145,8 @@ struct alice_accel_card {
 #define ALICE_CLS_EXCHANGE      (1u << 9)       /* mac.exchange=off: no Mac Exchange disk */
 #define ALICE_CLS_REMOTE        (1u << 10)      /* remote=off */
 #define ALICE_CLS_POINTER       (1u << 11)      /* mac.pointer=classic mac.wheel=off */
-#define ALICE_CLS_COUNT         12
+#define ALICE_CLS_NATIVE        (1u << 12)      /* native ARM calls refused (psmac_native.c); applies at once */
+#define ALICE_CLS_COUNT         13
 #define ALICE_CLS_OS_OFF        0               /* p_os, s_os: the System is not looked at */
 #define ALICE_CLS_OS_WARN       1               /* one too new is named in the panel and the log */
 #define ALICE_CLS_OS_ENFORCE    2               /* one too new is not started from (its disk is a data disk) */
@@ -173,13 +174,22 @@ struct alice_accel_set {
     uint32_t s_on, s_ram_mb, s_off, s_os, s_fpu;   /* kernel: what aurora68-classic.txt holds (s_ram_mb 0: the most) */
     uint32_t preq_seq, preq_on, preq_ram_mb, preq_off, preq_os, preq_fpu;   /* panel: a new aurora68-classic.txt */
     uint32_t pack_seq, p_saved;                 /* kernel: preq_seq taken; 1 written to the card, 2 it cannot be */
-    uint32_t p_res[4];
+    /* at every start, Classic mode or not (version 3): what aurora68-classic.txt's alwaysoff= leaves out */
+    uint32_t s_always;                          /* kernel: the file's ALICE_CLS_* bits */
+    uint32_t p_always;                          /* kernel: this start's (ALICE_CLS_NATIVE as it is now) */
+    uint32_t preq_always;                       /* panel: with preq_seq, | ALICE_CLS_SET (older panels leave it 0) */
+    uint32_t p_native;                          /* kernel: ALICE_NAT_* */
     struct alice_accel_card list[ALICE_ACC_CARDS];
 };
 #define ALICE_CLS_F_PPC         1u              /* mac.cpu=ppc: Classic mode is not applied */
 #define ALICE_CLS_F_RECOVERY    2u              /* a recovery start: not applied */
 #define ALICE_CLS_F_NOCARD      4u              /* no writable SD card: nothing can be kept */
 #define ALICE_CLS_F_COMPACT     8u              /* the Pi sits in a compact Mac (mac.board=se and its kin) */
+#define ALICE_CLS_SET           0x80000000u     /* preq_always: the panel sent it */
+#define ALICE_NAT_ON            1u              /* p_native: programs can call ARM code now */
+#define ALICE_NAT_CMDLINE       2u              /* off: mac.native=off or mac.mmu=full in cmdline.txt */
+#define ALICE_NAT_CLASSIC       4u              /* off: Classic mode */
+#define ALICE_NAT_PANEL         8u              /* off: the panel's choice (alwaysoff=native) */
 void psmac_accel_poll(volatile struct alice_accel_set *b);     /* psmac_accel.c: from core 3, every pass */
 void psmac_classic_poll(volatile struct alice_accel_set *b);    /* psmac_classic.c: from psmac_accel_poll */
 

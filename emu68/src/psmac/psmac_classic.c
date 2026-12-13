@@ -23,6 +23,12 @@
  *     wifi=off bt=off usb=off eth=off   each of what off= names, as the ALICE_CLS_* bits say (alice_psmac.h);
  *     mac.hdmi=mirror mac.sndcard=off mac.audio=off mac.video=off mac.usbdisk=off mac.exchange=off remote=off
  *     mac.pointer=classic mac.wheel=off
+ * What the Pi adds can also be left out at full speed, without Classic mode (13 December 2026: the owner asked for the
+ * panel to "also allow disabling the ARM access for native apps" and, "while running at full speed", to turn off
+ * kernel features): the file's alwaysoff= names them, as off= does, and they are set at every start, Classic mode or
+ * not. One of them takes effect at once instead: native (ALICE_CLS_NATIVE), programs' native ARM calls
+ * (psmac_native.c asks psmac_classic_native_off), so a program built with sdk/native/mkdual.py goes back to its 68k
+ * code at its next call. A start under Classic mode leaves out both lists.
  * A start that is going to be Setup and Recovery leaves the file alone (psmac_recovery_expected), so the recovery
  * page, its WiFi and its keyboard menu are always there to turn Classic mode off. With mac.cpu=ppc nothing is applied:
  * Classic mode is for a 68k Mac.
@@ -56,6 +62,7 @@ int32_t psmac_card_read_file(const char *name, uint8_t *buf, uint32_t max);
 int psmac_card_writable(void);
 int psmac_recovery_expected(void);
 int psmac_ppc_active(void);
+uint32_t psmac_native_state(void);
 int psmac_mbox_boot_dev(char *name, uint32_t cap);
 void psmac_mbox_boot_hide(int bi, int hide);
 int psmac_accel_card_find(const char *word);
@@ -75,11 +82,13 @@ extern struct M68KState *__m68k_state;
 
 struct classic_settings {
     uint32_t on, ram_mb, off, os, fpu;      /* ram_mb 0: the most the card took */
+    uint32_t always;                        /* alwaysoff=: left out at every start */
 };
 
 /* the names in off=, in ALICE_CLS_* bit order, and the options each sets */
 static const char *const feature_word[ALICE_CLS_COUNT] = {
-    "wifi", "bt", "usb", "eth", "hdmi", "sound", "hdmiaudio", "video", "usbdisk", "exchange", "remote", "pointer"
+    "wifi", "bt", "usb", "eth", "hdmi", "sound", "hdmiaudio", "video", "usbdisk", "exchange", "remote", "pointer",
+    "native"
 };
 struct overlay_word {
     const char *key;
@@ -98,14 +107,17 @@ static const struct overlay_word feature_options[ALICE_CLS_COUNT][2] = {
     { { "mac.exchange", "off" }, { 0, 0 } },
     { { "remote", "off" }, { 0, 0 } },
     { { "mac.pointer", "classic" }, { "mac.wheel", "off" } },
+    { { 0, 0 }, { 0, 0 } },                 /* native: no option, it is asked at each call */
 };
 
 /* what the file holds (saved), what this start runs (running) */
-static struct classic_settings saved = { 0, 0, OFF_DEFAULT, ALICE_CLS_OS_ENFORCE, 0 };
+static struct classic_settings saved = { 0, 0, OFF_DEFAULT, ALICE_CLS_OS_ENFORCE, 0, 0 };
 static struct classic_settings running;
 static int running_card = -1;               /* psmac_accel.c's index */
 static uint32_t running_limit;              /* the newest System of running_card */
 static uint32_t flags;                      /* ALICE_CLS_F_* */
+static uint32_t running_always;             /* alwaysoff= as this start set it */
+static volatile uint32_t native_off;        /* ALICE_CLS_NATIVE: the panel's, now (core 3 writes, core 2 reads) */
 static char boot_args[4096];                /* the boot arguments with Classic mode's options */
 
 /* the System's watch (core 3), and core 0's mark of each 68k RESET */
@@ -227,6 +239,9 @@ static void settings_parse(const char *t, uint32_t n, struct classic_settings *s
     if (pcl_get(t, n, "off", v, sizeof v) == 1) {
         parse_off(v, &s->off);
     }
+    if (pcl_get(t, n, "alwaysoff", v, sizeof v) == 1) {
+        parse_off(v, &s->always);
+    }
 }
 
 static uint32_t settings_text(const struct classic_settings *s, char *t, uint32_t cap)
@@ -255,19 +270,25 @@ static uint32_t settings_text(const struct classic_settings *s, char *t, uint32_
     PUT(s->os == ALICE_CLS_OS_OFF ? "off" : s->os == ALICE_CLS_OS_WARN ? "warn" : "enforce");
     PUT(" fpu=");
     PUT(s->fpu ? "yes" : "no");
-    PUT(" off=");
-    int any = 0;
-    for (int i = 0; i < ALICE_CLS_COUNT; i++) {
-        if (s->off & (1u << i)) {
-            if (any) {
-                PUT(",");
-            }
-            PUT(feature_word[i]);
-            any = 1;
+    for (int list = 0; list < 2; list++) {
+        uint32_t mask = list ? s->always : s->off;
+        if (list && !mask) {
+            break;                          /* alwaysoff= only when it names something: older kernels skip it */
         }
-    }
-    if (!any) {
-        PUT("none");
+        PUT(list ? " alwaysoff=" : " off=");
+        int any = 0;
+        for (int i = 0; i < ALICE_CLS_COUNT; i++) {
+            if (mask & (1u << i)) {
+                if (any) {
+                    PUT(",");
+                }
+                PUT(feature_word[i]);
+                any = 1;
+            }
+        }
+        if (!any) {
+            PUT("none");
+        }
     }
     PUT("\n");
 #undef PUT
@@ -338,25 +359,29 @@ void psmac_classic_early(const void *initramfs, uint32_t len)
     }
     t[n] = 0;
     settings_parse(t, (uint32_t)n, &saved);
-    if (!saved.on) {
-        kprintf("[CLASSIC] %s: Classic mode is off\n", CLASSIC_FILE);
-        return;
-    }
-    if (psmac_ppc_active()) {
+    int classic = (int)saved.on;
+    if (classic && psmac_ppc_active()) {
         flags |= ALICE_CLS_F_PPC;
         kprintf("[CLASSIC] %s asks for Classic mode, but mac.cpu=ppc: it is a 68k Mac, not applied\n", CLASSIC_FILE);
-        return;
+        classic = 0;
     }
     if (psmac_recovery_expected()) {
         flags |= ALICE_CLS_F_RECOVERY;
-        kprintf("[CLASSIC] a recovery start: Classic mode is not applied (WiFi and the rest stay as cmdline.txt "
-                "has them)\n");
+        kprintf("[CLASSIC] a recovery start: %s is not applied (WiFi and the rest stay as cmdline.txt has them)\n",
+                CLASSIC_FILE);
+        return;
+    }
+    native_off = saved.always & ALICE_CLS_NATIVE;
+    uint32_t mask = saved.always & ~ALICE_CLS_NATIVE;
+    if (!classic && !mask) {
+        kprintf("[CLASSIC] %s: Classic mode is off%s\n", CLASSIC_FILE,
+                native_off ? "; native ARM calls are off (alwaysoff=native)" : "");
         return;
     }
     of_node_t *c = dt_find_node("/chosen");
     of_property_t *pp = c ? dt_find_property(c, "bootargs") : 0;
     if (!pp || !pp->op_value) {
-        kprintf("[CLASSIC] no boot arguments to set Classic mode's options in\n");
+        kprintf("[CLASSIC] no boot arguments to set %s's options in\n", CLASSIC_FILE);
         return;
     }
     const char *args = pp->op_value;
@@ -370,40 +395,46 @@ void psmac_classic_early(const void *initramfs, uint32_t len)
     if (compact_board(boot_args, an)) {
         flags |= ALICE_CLS_F_COMPACT;
     }
-    int card = classic_card();
-    uint32_t ram_max = 4, limit = 0x0755;
-    int fpu = 0;
-    psmac_accel_card_facts(card, &ram_max, &limit, &fpu);
-    uint32_t ram = saved.ram_mb ? saved.ram_mb : ram_max;
-    if (ram > ram_max) {
-        ram = ram_max;
-    }
-    if (ram < 1) {
-        ram = 1;
-    }
-    char ram_text[8];
-    {
-        uint32_t k = 0, x = ram;
-        char d[8];
-        int nd = 0;
-        do {
-            d[nd++] = (char)('0' + x % 10u);
-            x /= 10u;
-        } while (x);
-        while (nd) {
-            ram_text[k++] = d[--nd];
+    int bad = 0, card = -1, with_fpu = 0;
+    uint32_t ram = 0, limit = 0x0755;
+    if (classic) {
+        uint32_t ram_max = 4;
+        int fpu = 0;
+        card = classic_card();
+        psmac_accel_card_facts(card, &ram_max, &limit, &fpu);
+        ram = saved.ram_mb ? saved.ram_mb : ram_max;
+        if (ram > ram_max) {
+            ram = ram_max;
         }
-        ram_text[k] = 0;
+        if (ram < 1) {
+            ram = 1;
+        }
+        char ram_text[8];
+        {
+            uint32_t k = 0, x = ram;
+            char d[8];
+            int nd = 0;
+            do {
+                d[nd++] = (char)('0' + x % 10u);
+                x /= 10u;
+            } while (x);
+            while (nd) {
+                ram_text[k++] = d[--nd];
+            }
+            ram_text[k] = 0;
+        }
+        with_fpu = fpu == 1 || (fpu == 2 && saved.fpu);
+        bad |= set_word(&an, "mac.accel", psmac_accel_card_word(card));
+        bad |= set_word(&an, "mac.ram", ram_text);
+        bad |= set_word(&an, "mac.fpu", with_fpu ? "exact" : "none");
+        mask |= saved.off;
     }
-    int with_fpu = fpu == 1 || (fpu == 2 && saved.fpu);
-    int bad = set_word(&an, "mac.accel", psmac_accel_card_word(card));
-    bad |= set_word(&an, "mac.ram", ram_text);
-    bad |= set_word(&an, "mac.fpu", with_fpu ? "exact" : "none");
     for (int i = 0; i < ALICE_CLS_COUNT; i++) {
-        if (!(saved.off & (1u << i))) {
+        if (!(mask & (1u << i))) {
             continue;
         }
         if (i == 4 && !(flags & ALICE_CLS_F_COMPACT)) {
+            mask &= ~(1u << i);
             continue;                       /* the HDMI screen is the only one off a compact Mac */
         }
         for (int k = 0; k < 2 && feature_options[i][k].key; k++) {
@@ -411,11 +442,28 @@ void psmac_classic_early(const void *initramfs, uint32_t len)
         }
     }
     if (bad) {
-        kprintf("[CLASSIC] Classic mode is not applied: cmdline.txt's options stay as they are\n");
+        kprintf("[CLASSIC] %s is not applied: cmdline.txt's options stay as they are\n", CLASSIC_FILE);
         return;
     }
     pp->op_value = boot_args;
     pp->op_length = an + 1;
+    running_always = saved.always & (mask | ALICE_CLS_NATIVE);
+    char shown[128];
+    uint32_t k = 0;
+    shown[0] = 0;
+    for (int i = 0; i < ALICE_CLS_COUNT && k + 12 < sizeof shown; i++) {
+        if ((mask | native_off) & (1u << i)) {
+            for (const char *w = feature_word[i]; *w; w++) {
+                shown[k++] = *w;
+            }
+            shown[k++] = ' ';
+        }
+    }
+    shown[k ? k - 1 : 0] = 0;
+    if (!classic) {
+        kprintf("[CLASSIC] %s: Classic mode is off; left out at every start (alwaysoff=): %s\n", CLASSIC_FILE, shown);
+        return;
+    }
     running = saved;
     running.ram_mb = ram;
     running.fpu = (uint32_t)with_fpu;
@@ -437,18 +485,6 @@ void psmac_classic_early(const void *initramfs, uint32_t len)
     running_limit = limit;
     char sv[8];
     version_text(limit, sv);
-    char shown[96];
-    uint32_t k = 0;
-    shown[0] = 0;
-    for (int i = 0; i < ALICE_CLS_COUNT && k + 12 < sizeof shown; i++) {
-        if (saved.off & (1u << i)) {
-            for (const char *w = feature_word[i]; *w; w++) {
-                shown[k++] = *w;
-            }
-            shown[k++] = ' ';
-        }
-    }
-    shown[k ? k - 1 : 0] = 0;
     kprintf("[CLASSIC] Classic mode (%s): %s, %u MB, FPU %s, System up to %s (%s); off: %s\n", CLASSIC_FILE,
             psmac_accel_card_name(card), ram, with_fpu ? "a 68882" : "none", sv,
             saved.os == ALICE_CLS_OS_OFF ? "not looked at" : saved.os == ALICE_CLS_OS_WARN ? "named if newer"
@@ -474,6 +510,12 @@ void psmac_classic_reset(void)
 int psmac_classic_on(void)
 {
     return (int)running.on;
+}
+
+/* psmac_native.c, at each call: the panel's choice (alwaysoff=native), which applies at once */
+int psmac_classic_native_off(void)
+{
+    return native_off != 0;
 }
 
 /* ---- core 3 ---- */
@@ -563,6 +605,12 @@ static void take_request(volatile struct alice_accel_set *b)
     s.off = b->preq_off & OFF_ALL;
     s.os = b->preq_os <= ALICE_CLS_OS_ENFORCE ? b->preq_os : ALICE_CLS_OS_ENFORCE;
     s.fpu = b->preq_fpu ? 1u : 0u;
+    s.always = (b->preq_always & ALICE_CLS_SET) ? b->preq_always & OFF_ALL : saved.always;
+    if ((s.always ^ native_off) & ALICE_CLS_NATIVE) {
+        native_off = s.always & ALICE_CLS_NATIVE;
+        kprintf("[CLASSIC] native ARM calls from programs: %s (the Aurora68 Accelerator panel)\n",
+                native_off ? "off from now; programs built for both run their 68k code" : "on again");
+    }
     static char t[256];
     uint32_t n = settings_text(&s, t, sizeof t);
     int ok = psmac_card_writable() && psmac_card_put_file(CLASSIC_FILE, t, n) == 0;
@@ -609,6 +657,9 @@ void psmac_classic_poll(volatile struct alice_accel_set *b)
     b->s_off = saved.off;
     b->s_os = saved.os;
     b->s_fpu = saved.fpu;
+    b->s_always = saved.always;
+    b->p_always = (running_always & ~ALICE_CLS_NATIVE) | native_off;
+    b->p_native = psmac_native_state();
     b->p_saved = file_state;
     __asm__ volatile("dmb ish" ::: "memory");
     b->pack_seq = ack_seq;

@@ -40,8 +40,10 @@
  * SCTLR_EL1's UMA, nTWI and nTWE are cleared for the call, so that the image cannot unmask the interrupts or sleep
  * in WFI/WFE where the watchdog's TLB invalidate would not wake it.
  *
- * Off with mac.native=off, in Classic Mode (an accelerator card of 1990 had no ARM beside it) and with mac.mmu=full
- * (the 68k's map then belongs to the guest and the window's page is not ours to leave out).
+ * Off with mac.native=off, in Classic Mode (an accelerator card of 1990 had no ARM beside it), with mac.mmu=full
+ * (the 68k's map then belongs to the guest and the window's page is not ours to leave out), and from the moment the
+ * Aurora68 Accelerator panel turns it off (psmac_classic.c, alwaysoff=native): every call but FREE then answers
+ * A68N_E_OFF, so a program built with sdk/native/mkdual.py frees its image and runs its 68k code.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -53,9 +55,11 @@
 #include "psmac.h"
 #include "psmb.h"
 #include "psmac_native.h"
+#include "../alice/alice_psmac.h"
 
 const char *psmac_option(const char *key);                                      /* psmac_bus.c */
 int psmac_classic_on(void);                                                     /* psmac_classic.c */
+int psmac_classic_native_off(void);                                             /* psmac_classic.c: the panel's */
 int psmac_mac_copy(uint32_t logical, void *buf, uint32_t len, int to_mac);      /* psmac_mbox.c */
 uint8_t *psmac_mac_span(uint32_t logical, uint32_t len);                        /* psmac_mbox.c */
 extern int psmac_mmu_full;
@@ -618,7 +622,18 @@ int psmac_native_enabled(void)
             kprintf("[NATIVE] native ARM calls from the Mac: %s\n", native_state ? "on (core 0 at EL0, the 68k waits; no time limit)"
                     : psmac_mmu_full ? "off (mac.mmu=full)" : "off (mac.native=off)");
     }
-    return native_state && !psmac_classic_on();
+    return native_state && !psmac_classic_on() && !psmac_classic_native_off();
+}
+
+/* the Aurora68 Accelerator panel's view (alice_psmac.h ALICE_NAT_*), from core 3 */
+uint32_t psmac_native_state(void)
+{
+    psmac_native_enabled();                      /* decides native_state, if the Mac has not asked yet */
+    uint32_t r = 0;
+    if (!native_state) r |= ALICE_NAT_CMDLINE;
+    if (psmac_classic_on()) r |= ALICE_NAT_CLASSIC;
+    if (psmac_classic_native_off()) r |= ALICE_NAT_PANEL;
+    return r ? r : ALICE_NAT_ON;
 }
 
 static struct native_image *image_of(uint32_t handle)
@@ -1027,6 +1042,7 @@ int psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint3
 
     int st;
     if (b.op == A68N_OP_INFO) st = native_info(&b);
+    else if (b.op == A68N_OP_FREE) st = native_free(&b);    /* also once turned off: the program gives back its image */
     else if (!psmac_native_enabled()) st = A68N_E_OFF;
     else switch (b.op) {
         case A68N_OP_LOAD: st = native_load(&b); break;

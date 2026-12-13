@@ -517,7 +517,7 @@ static void publish(volatile struct alice_accel_set *b, int whole)
     b->rate = index >= 0 ? cur_per_second / 1000u : 0;
     b->measured = index >= 0 ? meter_measured : 0;
     b->waited = index >= 0 ? meter_waited_pm : 0;
-    b->version = 2;
+    b->version = 3;
     barrier();
     b->magic = ALICE_IN_ACC_MAGIC;
 }
