@@ -52,6 +52,8 @@ mac/build/piscrn_traps.txt
 mac/build/pp/
 mac/build/piplay.elf
 mac/build/piplay_traps.txt
+mac/build/nd/
+mac/build/native_traps.txt
 mac/build/pivideo2.o
 mac/build/usbnet_frame_test
 mac/build/usb_hcint_test
