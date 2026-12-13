@@ -1,6 +1,9 @@
 # Native ARM code from the Mac (sdk/native)
 
-Aurora68 Native SDK 1.1 (`VERSION`; `A68_SDK_VERSION` in `a68ask.h`, `mkdual.py --version`). New in 1.1: a C
+Aurora68 Native SDK 1.1.1 (`VERSION`; `A68_SDK_VERSION` in `a68ask.h`, `mkdual.py --version`). 1.1.1 fixes the
+C library's `sqrt`, `floor`, `ceil`, `round` and `trunc`: on the 68k (and `sqrt` on the ARM at `-Os`) they called
+themselves for ever; they are now the CPU's own instructions, with `sqrtf`, `floorf`, `ceilf`, `roundf` and
+`truncf` added for the 68k, and `test/dual_test.sh` checks them on both CPUs. New in 1.1: a C
 library for the ARM half (`--libc`: stdio with files through the Mac, malloc, printf, math.h), calls that ask the
 Mac along the way, and Aurora68 Life, an example of a frame loop. 1.0 was the first kit: native calls and
 `mkdual.py` with `--arm-only`.

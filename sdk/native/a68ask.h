@@ -9,7 +9,7 @@
 #ifndef A68ASK_H
 #define A68ASK_H
 
-#define A68_SDK_VERSION 110             /* 1.1 */
+#define A68_SDK_VERSION 111             /* 1.1.1 */
 
 #define A68ASK_FAIL   0xFFFFFFFFUL
 #define A68ASK_BOX    0x41364258UL      /* 'A6BX' -> the Mac address of the box (struct A68AskBox) */

@@ -9,6 +9,11 @@
 #undef round
 #undef trunc
 #undef fmod
+#undef sqrtf
+#undef truncf
+#undef floorf
+#undef ceilf
+#undef roundf
 
 #define PIO2_HI 1.57079632673412561417e+00     /* pi/2 in two parts, for the reduction */
 #define PIO2_LO 6.07710050650619224932e-11
@@ -145,24 +150,48 @@ double pow(double x, double y)
 	if (y == 0) return 1;
 	if (x == 0) return y > 0 ? 0 : 1.0 / 0.0;
 	if (x > 0) return exp(y * log(x));
-	if (y != __builtin_floor(y)) return 0.0 / 0.0;
+	if (y != floor(y)) return 0.0 / 0.0;
 	r = exp(y * log(-x));
 	return fabs(y) < 9e15 && ((int64_t)y & 1) ? -r : r;
 }
 
-double sqrt(double x) { return __builtin_sqrt(x); }
+/* sqrt, trunc, floor, ceil and round in the CPU's own instructions. Not as GCC's built-ins: where GCC has no single
+ * instruction for one (floor on the 68k, sqrt at -Os on the ARM) the built-in becomes a call to the function of
+ * the same name, and a function made of it calls itself for ever. */
+#if defined(__aarch64__)
+double sqrt(double x) { double r; __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x)); return r; }
+double trunc(double x) { double r; __asm__("frintz %d0, %d1" : "=w"(r) : "w"(x)); return r; }
+double floor(double x) { double r; __asm__("frintm %d0, %d1" : "=w"(r) : "w"(x)); return r; }
+double ceil(double x) { double r; __asm__("frintp %d0, %d1" : "=w"(r) : "w"(x)); return r; }
+double round(double x) { double r; __asm__("frinta %d0, %d1" : "=w"(r) : "w"(x)); return r; }
+#elif defined(__m68k__)
+/* the 68881/68882 (and the 68040's FPU, which Emu68 also gives the 68k) */
+double sqrt(double x) { double r; __asm__("fsqrt.x %1,%0" : "=f"(r) : "f"(x)); return r; }
+double trunc(double x) { double r; __asm__("fintrz.x %1,%0" : "=f"(r) : "f"(x)); return r; }
+double floor(double x) { double t = trunc(x); return t > x ? t - 1.0 : t; }
+double ceil(double x) { double t = trunc(x); return t < x ? t + 1.0 : t; }
+double round(double x)
+{
+	double t = trunc(x), d = x - t;
+	return d >= 0.5 ? t + 1.0 : d <= -0.5 ? t - 1.0 : t;
+}
+#else
+#error "a68math.c: sqrt, trunc, floor, ceil and round for this CPU"
+#endif
 double fabs(double x) { return __builtin_fabs(x); }
-double floor(double x) { return __builtin_floor(x); }
-double ceil(double x) { return __builtin_ceil(x); }
 
-double round(double x) { return __builtin_round(x); }
-double trunc(double x) { return __builtin_trunc(x); }
+/* the float versions, for where math.h's built-ins become calls (the 68k) */
+float sqrtf(float x) { return (float)sqrt(x); }
+float truncf(float x) { return (float)trunc(x); }
+float floorf(float x) { return (float)floor(x); }
+float ceilf(float x) { return (float)ceil(x); }
+float roundf(float x) { return (float)round(x); }
 
 double fmod(double x, double y)
 {
 	double q;
 	if (y == 0 || x != x || y != y) return 0.0 / 0.0;
-	q = __builtin_trunc(x / y);
+	q = trunc(x / y);
 	return x - q * y;
 }
 

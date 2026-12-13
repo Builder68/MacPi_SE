@@ -1,7 +1,8 @@
 #!/bin/sh
 # dual_test.sh - mkdual.py end to end on Linux (MPL-2.0): examples/dual/filters.c built by mkdual.py, its Mac half
 # compiled for the 68k and run under qemu-m68k, its ARM half under qemu-aarch64_be, the two sharing a file as the
-# Mac's RAM. Needs m68k-linux-gnu-gcc (with its libc), aarch64-linux-gnu-gcc, qemu-m68k, qemu-aarch64_be.
+# Mac's RAM. Needs m68k-linux-gnu-gcc (with its libc), aarch64-linux-gnu-gcc (with its libc), qemu-m68k,
+# qemu-aarch64_be and qemu-aarch64.
 #   sdk/native/test/dual_test.sh [BUILD_DIR]
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -50,4 +51,17 @@ ARM=$!
 (cd "$B" && qemu-m68k "$B/libc_mac_test" "$B/shared" "$B/req" "$B/rep") || st=1
 wait $ARM || st=1
 rm -f "$B/shared" "$B/req" "$B/rep"
+# the C library's sqrt, trunc, floor, ceil and round on both CPUs at -O2 and -Os, against the host's (mathtest.c)
+M="sqrt trunc floor ceil round sqrtf truncf floorf ceilf roundf"
+for cpu in m68k arm; do
+	if [ $cpu = m68k ]; then CC="m68k-linux-gnu-gcc -m68020"; OC=m68k-linux-gnu-objcopy; Q=qemu-m68k
+	else CC=aarch64-linux-gnu-gcc; OC=aarch64-linux-gnu-objcopy; Q=qemu-aarch64; fi
+	for o in -O2 -Os; do
+		$CC $o -std=gnu99 -ffreestanding -nostdinc -isystem "$SDK/libc/include" \
+		    -isystem "$($CC -print-file-name=include)" -c -o "$B/math_$cpu.o" "$SDK/libc/a68math.c"
+		$OC $(for f in $M; do printf -- '--redefine-sym %s=a68_%s ' $f $f; done) "$B/math_$cpu.o"
+		$CC -O1 -static -o "$B/mathtest_$cpu" "$HERE/mathtest.c" "$B/math_$cpu.o" -lm
+		timeout 20 $Q "$B/mathtest_$cpu" "maths, $cpu $o" || st=1
+	done
+done
 exit $st
