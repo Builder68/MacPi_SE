@@ -606,6 +606,13 @@ static void native_log(const uint64_t *ctx)
 
 int psmac_native_enabled(void)
 {
+    return psmac_native_present() && !psmac_classic_native_off();
+}
+
+/* the Mac sees native calls (the Gestalt INIT installs 'a68n'): not with mac.native=off, mac.mmu=full or in Classic
+   Mode, but turned off by the panel it does, so that a program is told A68N_E_OFF and they can come back on */
+int psmac_native_present(void)
+{
     if (native_state < 0) {
         const char *o = psmac_option("mac.native");
         const char *l = psmac_option("mac.native.limit");
@@ -616,19 +623,20 @@ int psmac_native_enabled(void)
             native_limit_ms = v;
         }
         if (native_state && native_limit_ms)
-            kprintf("[NATIVE] native ARM calls from the Mac: on (core 0 at EL0, the 68k waits; calls stopped after %u ms)\n",
-                    native_limit_ms);
+            kprintf("[NATIVE] native ARM calls from the Mac: on (core 0 at EL0, the 68k waits; calls stopped after %u ms)%s\n",
+                    native_limit_ms, psmac_classic_native_off() ? "; turned off for now by the Aurora68 Accelerator panel" : "");
         else
-            kprintf("[NATIVE] native ARM calls from the Mac: %s\n", native_state ? "on (core 0 at EL0, the 68k waits; no time limit)"
-                    : psmac_mmu_full ? "off (mac.mmu=full)" : "off (mac.native=off)");
+            kprintf("[NATIVE] native ARM calls from the Mac: %s%s\n", native_state ? "on (core 0 at EL0, the 68k waits; no time limit)"
+                    : psmac_mmu_full ? "off (mac.mmu=full)" : "off (mac.native=off)",
+                    native_state && psmac_classic_native_off() ? "; turned off for now by the Aurora68 Accelerator panel" : "");
     }
-    return native_state && !psmac_classic_on() && !psmac_classic_native_off();
+    return native_state && !psmac_classic_on();
 }
 
 /* the Aurora68 Accelerator panel's view (alice_psmac.h ALICE_NAT_*), from core 3 */
 uint32_t psmac_native_state(void)
 {
-    psmac_native_enabled();                      /* decides native_state, if the Mac has not asked yet */
+    psmac_native_present();                      /* decides native_state, if the Mac has not asked yet */
     uint32_t r = 0;
     if (!native_state) r |= ALICE_NAT_CMDLINE;
     if (psmac_classic_on()) r |= ALICE_NAT_CLASSIC;
@@ -1026,7 +1034,7 @@ int psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint3
 
     if (!write) {
         switch (reg) {
-            case A68N_REG_ID:      *val = psmac_native_enabled() ? A68N_MAGIC : 0; break;
+            case A68N_REG_ID:      *val = psmac_native_present() ? A68N_MAGIC : 0; break;
             case A68N_REG_VERSION: *val = A68N_VERSION; break;
             case A68N_REG_STATUS:  *val = (uint32_t)last_status; break;
             default:               *val = 0; break;

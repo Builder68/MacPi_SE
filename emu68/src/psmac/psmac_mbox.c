@@ -906,8 +906,8 @@ void psmac_mbox_init(uintptr_t window_phys, uintptr_t ramp, uint32_t rams)
 
     volatile uint8_t *h = win;
     wr32(h + 0, PSMB_MAGIC); wr16(h + 4, PSMB_VERSION); wr16(h + 6, 4);
-    { extern int psmac_native_enabled(void);   /* native ARM calls (psmac_native.c): mac.native=off, mac.mmu=full turn them off */
-      wr32(h + 8, PSMB_FEAT_BLOCK | (net_up ? PSMB_FEAT_NET : 0) | (psmac_native_enabled() ? PSMB_FEAT_NATIVE : 0)); }
+    { extern int psmac_native_present(void);   /* native ARM calls (psmac_native.c): mac.native=off, mac.mmu=full turn them off */
+      wr32(h + 8, PSMB_FEAT_BLOCK | (net_up ? PSMB_FEAT_NET : 0) | (psmac_native_present() ? PSMB_FEAT_NATIVE : 0)); }
     wr32(h + 12, 0); wr32(h + 16, psmac_mac_ram_mb()); wr32(h + 20, 0);
     const char *ver = "Aurora68 psmac " __DATE__;   /* the build string PiNet shows */ int k = 0; while (ver[k] && k < 31) { ((volatile uint8_t *)h)[24 + k] = ver[k]; k++; }
     { extern int psmac_board_se, psmac_board_solo, psmac_board_plus, psmac_board_orig;   /* which logic board the Mac is in (psmb.h, struct psmb_header.board) */

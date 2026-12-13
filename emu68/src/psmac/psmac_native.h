@@ -95,7 +95,8 @@ struct a68n_env {
 };
 
 /* the kernel side (psmac_native.c) */
-int  psmac_native_enabled(void);
+int  psmac_native_enabled(void);                /* calls are taken now */
+int  psmac_native_present(void);                /* the Mac is told they exist (the panel may have them off) */
 uint32_t psmac_native_state(void);              /* ALICE_NAT_* for the Accelerator panel */
 int  psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint32_t *val);
 int  psmac_native_fault(uint64_t vector, uint64_t esr, uint64_t far, uint64_t elr, uint64_t *ctx);
