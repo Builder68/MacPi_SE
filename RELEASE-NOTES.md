@@ -1,12 +1,18 @@
 # Aurora68 release notes
 
-## Unreleased
+## 0.23.1 — Card P's end-of-cycle hold (13 December 2026)
+
+0.23 with one change to Card P's design, from the same outside audit. If 0.23 is on your card, nothing on the
+Pi or the Mac changes: the kernel and the Mac programs are built from the same source; only their version
+says 0.23.1.
 
 - **Card P's CPLD holds the address and write data 30 ns after the strobes** (`HOLD_TICKS`), as a 68000 does;
   the end-of-cycle fix of 12 December let go after 10 ns, too soon for the IWM's 10 ns write data hold after /DEV. The
   testbench against the gate array now also drives an IWM (floppy reads and writes through the card, SE and
-  Plus-class clocks), from the same outside audit (docs/08 item 190). Hardware only, not in a download: Card P stays
-  on hold and the kernel is unchanged. It came in just after 0.23 was tagged.
+  Plus-class clocks), from the same outside audit (docs/08 item 190). Hardware only: Card P stays on hold and no
+  board has been built; the testbench's figures are the auditor's.
+
+Downloads: `Aurora68-0.23.1.zip` and `AuroraPPC-0.23.1.zip`.
 
 ## 0.23 — native ARM programs (Quake with sound, a web browser), Classic Mode and period accelerators, an installer on the Mac (13 December 2026)
 

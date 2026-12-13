@@ -8886,7 +8886,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      mutants, one of them the old S0. BBU.v is not in the repository and the script skips without it. Neither it
      nor `run_tests.sh` could be run in the environment that merged them (no Icarus Verilog); the audit's figures
      are quoted in `rtl/README.md` as theirs.
-   - **Follow-up: the IWM (13 December 2026, taken in after 0.23 was tagged).** The auditor added the IWM to the
+   - **Follow-up: the IWM (13 December 2026, taken in after 0.23 was tagged, released as 0.23.1).** The auditor added the IWM to the
      testbench (`iwm.v`, a re-implementation of the 343-0041-A, also not in the repository; `IWM=` names it, and
      without it the testbench is built with `-DNO_IWM`). It showed that the end-of-cycle fix above let go of the write
      data 9 ns after /DEV rose, against the IWM's 10 ns hold, and 14 ns after the strobes against a 68000's 30. The

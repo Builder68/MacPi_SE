@@ -428,7 +428,7 @@ IN_KIT = $(B)/crt0.o $(B)/in/toolbox_glue.o $(B)/in/libc.o $(B)/in/fs.o
 $(B)/in/installer.elf: $(IN_KIT) $(B)/in/installer.o c/app.ld
 	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(IN_KIT) $(B)/in/installer.o $(LIBGCC)
 $(B)/Aurora68-Installer.bin: $(B)/in/installer.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
-	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Installer" --creator A68U --size 384 --icons installer --version 0.23 -o $@
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Installer" --creator A68U --size 384 --icons installer --version 0.23.1 -o $@
 installer: $(B)/Aurora68-Installer.bin
 .PHONY: installer
 

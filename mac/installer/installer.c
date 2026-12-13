@@ -37,7 +37,7 @@
 #include "toolbox.h"
 #include "screens.h"
 
-#define RELEASE "0.23"
+#define RELEASE "0.23.1"
 
 /* ---- the File Manager (mac/installer/fs.s) ---- */
 /* one block big enough for every call's record (CInfoPBRec 108 bytes, HVolumeParam 122), fields by offset (Inside
