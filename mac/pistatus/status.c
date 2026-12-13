@@ -324,26 +324,26 @@ static void light(int x, int y, int on, int past)
 	FrameOval(&r);
 }
 /* the column beside the dials is 116 pixels wide since 2.1: shorter names, the lights at its right, the verdict on two lines */
-static const char *const light_short[4] = { "Under-voltage", "Freq. capped", "Throttled", "Soft temp. limit" };
+static const char *const light_short[4] = { "Under-voltage", "Freq. capped", "Throttled", "Soft limit" };
 static void draw_lights(void)
 {
 	Rect b = r_lights;
 	u32 t = M.now.throttled;
-	int x = b.left, xl = b.right - 34;         /* the two columns of lights: now, earlier */
+	int x = b.left, xl = b.right - 48;         /* the two columns of lights, now and before, 36 apart for their headings */
 	EraseRect(&b);
 	font(1);
 	text_at(x, b.top + 10, "Power and heat");
 	font(0);
 	if (M.now.flags & STF_SIMULATED) { ink(C_DIM); text_at(x, b.top + 23, "simulated"); ink_black(); }
 	text_centre(xl + 5, b.top + 23, "now");
-	text_right(b.right, b.top + 23, "before");
+	text_right(b.right, b.top + 23, "before");     /* over the second light, ending at the column's edge */
 	for (int i = 0; i < 4; i++) {
 		int y = b.top + 28 + 14 * i;
 		if (t == ST_UNKNOWN) ink(C_DIM);
 		text_at(x, y + 9, light_short[i]);
 		ink_black();
 		light(xl, y, t != ST_UNKNOWN && TH_NOW(t, i), 0);
-		light(xl + 20, y, 0, t != ST_UNKNOWN && TH_PAST(t, i));
+		light(xl + 36, y, 0, t != ST_UNKNOWN && TH_PAST(t, i));
 	}
 	const char *say1, *say2 = "";
 	if (t == ST_UNKNOWN) say1 = "Not reported by", say2 = "the firmware.";
