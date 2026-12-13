@@ -72,7 +72,15 @@ _Static_assert(sizeof(A68NBlock) == 64 && __builtin_offsetof(A68NBlock, resultHi
 
 /* ---- finding the page ---- */
 
-#if defined(__GNUC__) && defined(__m68k__)
+#if defined(A68N_TEST_TRANSPORT)
+/* tests on Linux (sdk/native/test): the program supplies these instead of the Gestalt selector and the page */
+unsigned long a68n_test_page(void);
+short a68n_test_do(A68NBlock *b);
+A68N_FN unsigned long A68N_Page(void)
+{
+    return a68n_test_page();
+}
+#elif defined(__GNUC__) && defined(__m68k__)
 /* Gestalt is a register-based trap ($A1AD): D0 the selector, A0 the answer, D0 the error */
 A68N_FN unsigned long A68N_Page(void)
 {
@@ -112,7 +120,10 @@ A68N_FN short A68N_Do(A68NBlock *b)
         return a68nErrNone;
     b->magic = a68nBlockMagic;
     b->status = a68nErrBlock;
-#if defined(__GNUC__)
+#if defined(A68N_TEST_TRANSPORT)
+    (void)page;
+    return a68n_test_do(b);
+#elif defined(__GNUC__)
     /* the store is the call, and the kernel answers in *b before it completes: GCC must be told, or it keeps the
        fields it has just written (status -1, handle 0) and never reads the answer */
     __asm__ volatile("move.l %1,(%0)" : : "a"(page), "r"(b) : "memory");

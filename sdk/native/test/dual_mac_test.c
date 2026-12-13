@@ -1,0 +1,168 @@
+/* dual_mac_test.c - the Mac half of examples/dual/filters.c (mkdual.py's filters_dual.c) under qemu-m68k, talking
+ * to the ARM half (dual_arm_host.c under qemu-aarch64_be) through a68native.h's test transport (MPL-2.0).
+ *   dual_mac_test SHARED REQUESTS REPLIES [none]
+ * Every routine runs on the ARM, then with filters_dual_use(a68Dual68k) on the 68k, and the answers must agree;
+ * a buffer outside the shared "Mac RAM" must make the ARM half refuse and the 68k do that call; with "none" there
+ * is no Aurora68 Native and everything runs on the 68k. */
+#define A68N_TEST_TRANSPORT 1
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include "filters_dual.c"
+
+#define MAC_BASE 0x20000000UL
+#define MAC_SIZE (16UL << 20)
+
+static int rq = -1, rp = -1, present = 1, calls_arm;
+static unsigned char *mac, *mac_next;
+static int fails;
+
+unsigned long a68n_test_page(void)
+{
+	return present ? 0x50F05000UL : 0;
+}
+
+short a68n_test_do(A68NBlock *b)
+{
+	unsigned long q[8], r[4];
+	short i;
+	switch (b->op) {
+	case a68nOpInfo: b->arg[0] = 3; b->resultLo = 1; return b->status = a68nOK;
+	case a68nOpLoad: b->handle = 7; return b->status = a68nOK;
+	case a68nOpFree: return b->status = b->handle == 7 ? a68nOK : a68nErrHandle;
+	case a68nOpCall:
+		if (b->handle != 7)
+			return b->status = a68nErrHandle;
+		q[0] = b->sel; q[1] = 6;
+		for (i = 0; i < 6; i++) q[2 + i] = b->arg[i];
+		if (write(rq, q, sizeof q) != sizeof q || read(rp, r, sizeof r) != sizeof r) {
+			fprintf(stderr, "dual_mac_test: the ARM half is gone\n");
+			exit(2);
+		}
+		calls_arm++;
+		b->resultHi = r[1]; b->resultLo = r[2];
+		return b->status = (short)(long)r[0];
+	}
+	return b->status = a68nErrOp;
+}
+
+static void *mac_alloc(unsigned long n)
+{
+	unsigned char *p = mac_next;
+	mac_next += (n + 15) & ~15UL;
+	return p;
+}
+
+static void check(const char *what, int ok)
+{
+	printf("%-58s %s\n", what, ok ? "ok" : "FAILED");
+	if (!ok) fails++;
+}
+
+#define W 301
+#define H 211
+#define RB 304
+#define NS 5000
+static unsigned char outside[4096];        /* in the 68k program's own data: not the shared Mac RAM */
+
+static void run(const char *how)
+{
+	unsigned char *pic = mac_alloc(RB * H), *b1 = mac_alloc(RB * H), *b2 = mac_alloc(RB * H);
+	unsigned char *inv = mac_alloc(70001), *inv2 = mac_alloc(70001);
+	int16_t *snd = mac_alloc(NS * 2);
+	uint32_t c1, c2, i, before;
+	uint64_t e1, e2;
+	int16_t l1, l2;
+	double d1, d2;
+	float f1, f2;
+	char line[120];
+	int arm = present;
+
+	for (i = 0; i < RB * H; i++) pic[i] = (unsigned char)(i * 2654435761UL >> 13);
+	for (i = 0; i < 70001; i++) inv[i] = inv2[i] = (unsigned char)(i * 7 + 3);
+	for (i = 0; i < NS; i++) snd[i] = (int16_t)((long)(i * 40503UL % 65536) - 32768);
+	memset(b1, 0, RB * H);
+	memset(b2, 0, RB * H);
+
+	filters_dual_use(a68DualAuto);
+	check(arm ? "mode: ARM when Aurora68 Native is there" : "mode: 68k when there is no Aurora68 Native",
+	      filters_dual_mode() == (arm ? a68DualArm : a68Dual68k));
+	before = calls_arm;
+	invert(inv, 70001);
+	blur(pic, b1, W, H, RB);
+	c1 = crc32(pic, RB * H, 0);
+	e1 = energy(snd, NS);
+	l1 = lowest(snd, NS);
+	d1 = integrate(0.0, 1.0, 100000);
+	f1 = scale(-1.5f, 2.25f);
+	snprintf(line, sizeof line, "%s: 7 calls, %u of them on the ARM", how, (unsigned)(calls_arm - before));
+	check(line, calls_arm - before == (arm ? 7u : 0u) && filters_dual_error() == (arm ? 0 : a68nErrNone));
+
+	filters_dual_use(a68Dual68k);
+	before = calls_arm;
+	invert(inv2, 70001);
+	blur(pic, b2, W, H, RB);
+	c2 = crc32(pic, RB * H, 0);
+	e2 = energy(snd, NS);
+	l2 = lowest(snd, NS);
+	d2 = integrate(0.0, 1.0, 100000);
+	f2 = scale(-1.5f, 2.25f);
+	check("68k on request: no ARM calls", calls_arm == before && filters_dual_mode() == a68Dual68k);
+
+	check("invert: same bytes", !memcmp(inv, inv2, 70001) && inv[0] == (unsigned char)~3);
+	check("blur: same picture", !memcmp(b1, b2, RB * H));
+	snprintf(line, sizeof line, "crc32: %08lx and %08lx", (unsigned long)c1, (unsigned long)c2);
+	check(line, c1 == c2);
+	snprintf(line, sizeof line, "energy (64-bit): %llu", (unsigned long long)e1);
+	check(line, e1 == e2 && e1 > 0xffffffffULL);
+	snprintf(line, sizeof line, "lowest (signed 16-bit): %d and %d", l1, l2);
+	check(line, l1 == l2 && l1 < 0);
+	snprintf(line, sizeof line, "integrate (doubles, 68881 extended inside): %.15f, %.15f", d1, d2);
+	check(line, d1 > 3.14159265 && d1 < 3.14159266 && (d1 - d2 < 1e-12 && d2 - d1 < 1e-12));
+	snprintf(line, sizeof line, "scale (floats): %g and %g", (double)f1, (double)f2);
+	check(line, f1 == f2 && f1 == -3.375f);
+
+	if (arm) {
+		/* a buffer the ARM cannot reach: refused there, done by the 68k, the ARM kept for the next call */
+		filters_dual_use(a68DualAuto);
+		filters_dual_mode();
+		memset(outside, 0x0f, sizeof outside);
+		before = calls_arm;
+		invert(outside, sizeof outside);
+		check("a buffer outside the Mac's RAM: the 68k did it",
+		      outside[0] == 0xf0 && outside[4095] == 0xf0 && calls_arm - before == 1);
+		check("... the error says why (a68nErrFault)", filters_dual_error() == a68nErrFault);
+		check("... and the next call goes to the ARM again", crc32(pic, 100, 0) == crc32_68k(pic, 100, 0)
+		      && calls_arm - before == 2 && filters_dual_mode() == a68DualArm);
+		/* a null pointer stays null (n = 0: nothing touched) */
+		check("a null pointer with no length", crc32(0, 0, 0) == 0 && calls_arm - before == 3);
+	}
+	filters_dual_stop();
+}
+
+int main(int argc, char **argv)
+{
+	int fd;
+	if (argc < 4) {
+		fprintf(stderr, "dual_mac_test SHARED REQUESTS REPLIES [none]\n");
+		return 2;
+	}
+	present = !(argc > 4 && !strcmp(argv[4], "none"));
+	fd = open(argv[1], O_RDWR);
+	mac = mmap((void *)MAC_BASE, MAC_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+	if (fd < 0 || mac != (void *)MAC_BASE) {
+		fprintf(stderr, "dual_mac_test: cannot map the shared file at %08lx\n", MAC_BASE);
+		return 2;
+	}
+	mac_next = mac;
+	if (present) {
+		rq = open(argv[2], O_WRONLY);
+		rp = open(argv[3], O_RDONLY);
+	}
+	run(present ? "with Aurora68 Native" : "without Aurora68 Native");
+	printf(fails ? "dual: %d FAILED\n" : "dual: ALL OK\n", fails);
+	return fails != 0;
+}

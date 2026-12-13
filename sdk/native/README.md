@@ -23,6 +23,7 @@ Mac's emulation. The worst a broken image can do is spoil the Mac memory it was 
 | `a68arm.ld` | The ARM image's link: everything at 0 |
 | `a68arm_rt.c` | `memcpy`, `memset`, `memmove`, `memcmp`: the library routines GCC calls by itself |
 | `mkblob.py` | The linked ELF as an ARM image (and, with `--c`, as a C array to put in a program) |
+| `a68dual.h`, `mkdual.py` | One C source for both: the ARM half and the 68k half made from it, and the calls that choose (below) |
 
 The **Aurora68 Native** extension must be in the System Folder: at startup it checks that the kernel offers
 native calls and installs the Gestalt selector `'a68n'`. Without it (or on another Mac, in Classic Mode, or
@@ -117,6 +118,69 @@ again (from another program, or after a restart of the program) gives a handle t
 pair every Load with a Free. `A68NativeCallv` takes six arguments and returns the full 64-bit result and the
 time the ARM code ran, measured by the kernel. Images stay on the Pi until freed or until the Pi restarts: a
 program that quits without `A68NativeFree` leaves its image behind (up to 64 images, 4 MB in all).
+
+## One source for both: ARM when it is there, 68k when it is not
+
+Most programs do not want two versions of their code. With `a68dual.h` and `mkdual.py` a routine is written
+once, in plain C, and the program calls it as any C function: on Aurora68 with the Native extension it runs on
+the ARM core, anywhere else (another Mac, Classic Mode, no extension) the same routine compiled for the 68k
+runs instead. The program does not change.
+
+```c
+/* filters.c */
+#include "a68dual.h"
+
+A68_DUAL void invert(uint8_t *p A68_LEN(n), uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        p[i] = (uint8_t)~p[i];
+}
+```
+
+```bash
+python3 sdk/native/mkdual.py filters.c -o build/
+```
+
+That writes `build/filters_dual.h` (the program includes it), `build/filters_dual.c` (compile it into the
+program instead of `filters.c`; it needs `-I` for `sdk/native`, `build/` and the folder of `filters.c`) and the
+ARM half, already compiled and packed (`build/filters_armc.h`, which `filters_dual.c` includes). Then:
+
+```c
+#include "filters_dual.h"
+
+invert(buffer, length);              /* on the ARM core if it can, else on the 68k */
+...
+filters_dual_stop();                 /* before quitting: frees the ARM half on the Pi */
+```
+
+`filters_dual_mode()` says where the routines run (`a68DualArm` or `a68Dual68k`), `filters_dual_use(a68Dual68k)`
+sends every call to the 68k (to compare or time the two), `filters_dual_error()` gives the last A68Native error.
+
+**The rules** (`a68dual.h` has them in full; `mkdual.py` checks the first two and says what is wrong):
+
+- Parameters and results are `int8_t` to `uint64_t`, `float`, `double`, or pointers; at most six 32-bit words of
+  parameters (a 64-bit value or a double takes two). Not `int`, `long`, `short` or `char`: their sizes differ.
+- Each pointer says how much it points at, `A68_LEN(count)` or `A68_BYTES(bytes)`, from the other parameters. The
+  ARM half checks the whole range is the Mac's RAM; if it is not (a ROM table, a NuBus screen), that one call runs
+  on the 68k. A null pointer stays null.
+- No Toolbox calls, no library but `memcpy`, `memset`, `memmove` and `memcmp`, no state kept in statics between
+  calls (each half has its own).
+- Pointers are 64 bits on the ARM: `p[x - rowbytes]` with unsigned `x` and `rowbytes` wraps round to the right
+  byte on the 68k but points 4 GB away on the ARM. Use `int32_t` indexes or a pointer to the row.
+- Doubles: the 68k computes in the 68881's 80 bits and rounds at the end, the ARM rounds every step, so results
+  can differ in the last digits.
+
+When the ARM half crashes or runs past the time limit, that call is done again on the 68k (so a routine that
+changes its buffer in place may see work half done: write such routines to read one buffer and write another, or
+check `_dual_error()`); when native calls are refused altogether (Classic Mode turned on, the image gone), every
+call goes to the 68k from then on.
+
+`examples/dual/` has `filters.c` (invert, blur, CRC-32, a 64-bit sum, a signed result, doubles and floats) and
+Aurora68 Dual Example (`dualdemo.c`, `make -C mac dual`), which runs each routine both ways and shows both times.
+`make -C mac dual-test` (`test/dual_test.sh`) runs the 68k half under `qemu-m68k` and the ARM half under
+`qemu-aarch64_be`, sharing a file as the Mac's RAM, and checks that every routine gives the same answer both ways,
+with and without Aurora68 Native.
 
 ## How it works
 

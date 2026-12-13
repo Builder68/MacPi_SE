@@ -405,6 +405,27 @@ quake-test: $(B)/qhost
 	qemu-aarch64_be $(B)/qhost $(QDATA) 300 640 400 1 32 $(B)/qhost.ppm RESIZE=800x500
 .PHONY: quake quake-test
 
+# ---- Aurora68 Dual Example (sdk/native/a68dual.h, mkdual.py): routines written once, on the ARM core when Aurora68
+# Native is there, else on the 68k. mkdual.py writes build/dual/filters_dual.[ch] and builds the ARM half.
+DUALEX = $(SDKN)/examples/dual
+$(B)/dual/filters_dual.c $(B)/dual/filters_dual.h $(B)/dual/filters_armc.h: $(DUALEX)/filters.c $(SDKN)/mkdual.py \
+        $(SDKN)/a68dual.h $(SDKN)/a68arm.h $(SDKN)/a68arm_rt.c $(SDKN)/a68arm.ld $(SDKN)/mkblob.py
+	$(PY) $(SDKN)/mkdual.py $< -o $(B)/dual
+$(B)/dual/filters_dual.o: $(B)/dual/filters_dual.c $(B)/dual/filters_armc.h $(SDKN)/a68native.h
+	$(CC) $(CFLAGS) -Wno-unused-function -I$(SDKN) -I$(B)/dual -I$(DUALEX) -c -o $@ $<
+$(B)/dual/dualdemo.o: $(DUALEX)/dualdemo.c $(B)/dual/filters_dual.h c/toolbox.h $(B)/toolbox_gen.h
+	$(CC) $(CFLAGS) -I$(SDKN) -I$(B)/dual -c -o $@ $<
+$(B)/dual/dualdemo.elf: $(C_KIT) $(B)/dual/dualdemo.o $(B)/dual/filters_dual.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/dual/dualdemo.o \
+	    $(B)/dual/filters_dual.o $(LIBGCC)
+$(B)/Aurora68-DualExample.bin: $(B)/dual/dualdemo.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Dual Example" --creator A68X --size 1536 --icons accel -o $@
+dual: $(B)/Aurora68-DualExample.bin
+# mkdual.py end to end on Linux: the 68k half under qemu-m68k, the ARM half under qemu-aarch64_be
+dual-test:
+	$(SDKN)/test/dual_test.sh $(B)/dual-test
+.PHONY: dual dual-test
+
 $(B)/Aurora68-Log.bin: $(B)/pilog.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Log" --creator PILG --size 256 --icons log -o $@
 

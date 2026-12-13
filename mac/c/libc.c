@@ -2,16 +2,16 @@
  * clearing arrays) and the small helpers of the C programs in mac/. MPL-2.0. */
 #include "toolbox.h"
 
-void *memcpy(void *d, const void *s, unsigned long n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
-void *memmove(void *d, const void *s, unsigned long n)
+void *memcpy(void *d, const void *s, __SIZE_TYPE__ n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
+void *memmove(void *d, const void *s, __SIZE_TYPE__ n)
 {
 	char *a = d; const char *b = s;
 	if (a < b) while (n--) *a++ = *b++;
 	else { a += n; b += n; while (n--) *--a = *--b; }
 	return d;
 }
-void *memset(void *d, int c, unsigned long n) { char *a = d; while (n--) *a++ = (char)c; return d; }
-int memcmp(const void *x, const void *y, unsigned long n)
+void *memset(void *d, int c, __SIZE_TYPE__ n) { char *a = d; while (n--) *a++ = (char)c; return d; }
+int memcmp(const void *x, const void *y, __SIZE_TYPE__ n)
 {
 	const unsigned char *a = x, *b = y;
 	for (; n; n--, a++, b++) if (*a != *b) return *a - *b;

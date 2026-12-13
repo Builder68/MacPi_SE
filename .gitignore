@@ -211,3 +211,8 @@ mac/build/quake_traps.txt
 mac/build/qhost
 mac/build/qhost.o
 mac/build/qlog.txt
+# mkdual.py's output for Aurora68 Dual Example and its Linux test (sdk/native/test/dual_test.sh)
+mac/build/dual/
+mac/build/dual-test/
+mac/build/Aurora68-DualExample.bin
+mac/build/Aurora68-Quake.bin

@@ -93,10 +93,10 @@ static inline void disk_event(const EventRecord *ev)
 }
 
 /* libc.c */
-void *memcpy(void *d, const void *s, unsigned long n);
-void *memmove(void *d, const void *s, unsigned long n);
-void *memset(void *d, int c, unsigned long n);
-int memcmp(const void *a, const void *b, unsigned long n);
+void *memcpy(void *d, const void *s, __SIZE_TYPE__ n);
+void *memmove(void *d, const void *s, __SIZE_TYPE__ n);
+void *memset(void *d, int c, __SIZE_TYPE__ n);
+int memcmp(const void *a, const void *b, __SIZE_TYPE__ n);
 unsigned long strlen(const char *s);
 /* a C string as a Pascal string in buf (at most 255 characters); returns buf */
 unsigned char *pstr(unsigned char *buf, const char *c);
