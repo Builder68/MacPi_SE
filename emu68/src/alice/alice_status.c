@@ -169,8 +169,9 @@ void alice_status_poll(void)
         s->usb_in_bytes = s->usb_out_bytes = ALICE68_ST_UNKNOWN;
         s->sd_read_blocks = s->sd_write_blocks = ALICE68_ST_UNKNOWN;
         s->arm_hz = s->core_uv = s->throttled = ALICE68_ST_UNKNOWN;
-        /* the fields added at 0x1a0 (23 November 2026): not measured until someone fills them */
-        for (volatile unsigned int *f = &s->arm_max_hz; f < s->reserved4; f++) *f = ALICE68_ST_UNKNOWN;
+        /* the fields added at 0x1a0 (23 November 2026) and 0x1f0 (13 December 2026): not measured until someone
+           fills them (the native fields: not on this machine, unless the Macintosh's half does) */
+        for (volatile unsigned int *f = &s->arm_max_hz; f < &s->reserved4; f++) *f = ALICE68_ST_UNKNOWN;
     }
     s->uptime_ms = up;
     s->interval_ms = 1000;
