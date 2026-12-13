@@ -8940,3 +8940,47 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      The SE's floppy with the new guard is for the owner's SE: read and write an 800K disk and look at the guard's
      waits and the driver's failed reads in the `[PSMAC:IWM]` lines; `mac.iwmgap=2000` restores the old value. The
      design's testbenches were not run (no Icarus Verilog).
+
+192. **Native ARM code from Mac programs, stage 1: on core 0 (13 December 2026).** The owner asked whether a classic Mac
+   OS program could run its own code on the Pi's ARM cores, with a header to write it against and an extension; core 0
+   first. `sdk/native/README.md` is the programmer's guide; `emu68/src/psmac/psmac_native.[ch]` the kernel side.
+   - *The trap.* Page `PSMB_OFF_NATIVE` ($5F000) of the slot-9 window is left out of the 68k's map (`pi_phys`, both the
+     32-bit window and its 24-bit alias), so a store there is a data abort on core 0, emulated through
+     `psmac_io_write`, which hands it to `psmac_native_access`. The Mac stores the address of a 64-byte parameter block
+     (`struct a68n_block`); the kernel does LOAD, CALL, FREE or INFO and writes the answer into the block before the
+     store completes. +4 reads 'A68N' while calls are allowed, +8 the version, +$C the last status. The header's
+     features word has `PSMB_FEAT_NATIVE` (bit 4) when the kernel offers it. Off with `mac.native=off`, in Classic Mode
+     (an accelerator of 1990 had no ARM beside it) and with `mac.mmu=full` (the map then follows the guest's tables).
+   - *Loading.* The image (`struct a68n_image`, made by `sdk/native/mkblob.py`: a 32-byte header, the code and data
+     linked at 0, the offsets of its 64-bit absolute words, a CRC) is copied into the kernel's heap at a 4 KB boundary,
+     so that ADRP's page arithmetic holds without relocating it: the Mac's RAM is mapped for EL0 and therefore never
+     executable at EL1. The listed words get the load address added, the BSS is zeroed, the D-cache cleaned and the
+     I-cache invalidated over it. The same image loaded again (same CRC, size and entry) is shared with a user count.
+     At most 64 images and 16 MB.
+   - *Calling.* `a68n_enter` saves x0-x30, SP, q0-q31, FPCR, FPSR, ELR_EL1 and SPSR_EL1 (the kernel is built with
+     x12-x29 and v19-v26 fixed for the JIT and x4-x11 callee-saved, all of which the image's compiler treats as its own;
+     a nested exception would overwrite ELR and SPSR), sets FPCR to 0, switches to a 256 KB stack of its own and calls
+     `a68_main(env, sel, a0..a5)`. The 64-bit result goes back in the block with the time the call took. `env` gives
+     the image the kernel's `kprintf`, a microsecond clock and `mac_ptr`, `psmac_mac_span`: a Mac logical range as a
+     kernel pointer when it is RAM in one piece. Interrupts stay masked for the whole call (it runs inside the data
+     abort's handler): a call longer than 0.5 s is logged, as the Mac stood still for it.
+   - *Faults.* SYSHandler asks `psmac_native_fault` first while an image runs: a synchronous exception at EL1 then
+     sets ELR to `a68n_recover`, which restores the saved state and returns `A68N_E_FAULT` (-6). The Mac goes on, the
+     image stays loaded, and the log names ESR, FAR and the offset in the image. Every failed operation is logged
+     (the first 32), for the program's author.
+   - *The Mac side.* `sdk/native/a68native.h` (header only; GCC, THINK C, MPW, CodeWarrior) and the extension
+     "Aurora68 Native" (`mac/native/a68ninit.s`, 130 bytes): it checks the header's feature bit and the page's 'A68N'
+     and installs Gestalt 'a68n', whose answer is the page's address in the mode the Mac runs in. One trap found on the
+     way: GCC took the block's fields to be unchanged by the store to the page and returned the status it had just
+     written (-1), so the demo said the image had not loaded while the kernel had loaded it; the store is now an asm
+     with a memory clobber. Aurora68 Native Demo (`mac/native/demo.c`, its ARM half `demo_arm.c`) draws the same
+     fixed-point Mandelbrot set (`mandel.h`) on both processors, compares the pictures bit for bit, and makes a call that
+     faults on purpose.
+   - *Tested (QEMU, solo board, System 7.1 in 24-bit mode, 16 MB):* the extension installs the selector; the demo's
+     image loads (1,248 bytes, 2 relocations), says hello in the Pi's log, draws 256 x 160 at 64 iterations in 4.4 ms
+     against 33 ms on the 68k (seven times; QEMU's figures, not the Pi's), the pictures are identical, the faulting
+     call comes back with -6 and the log line, and the next call works. With `mac.native=off` the extension installs
+     nothing and the demo draws the 68k picture alone. Not tested: 32-bit mode, a real Pi, Classic Mode's refusal
+     (the same path as `mac.native=off`), THINK C or MPW builds of the header.
+   - *Next stages:* calls on core 1 or core 3 while the 68k goes on (a completion word the Mac polls or a slot
+     interrupt), and callbacks from the ARM code into Mac routines.

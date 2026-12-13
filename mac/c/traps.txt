@@ -37,6 +37,7 @@ A862 - ForeColor(long color:l)
 A89E - PenNormal()
 A891 - LineTo(int h:w, int v:w)
 A89D - PenPat(const void *pat:l)
+A8EC - CopyBits(const void *src:l, const void *dst:l, const Rect *srcRect:l, const Rect *dstRect:l, int mode:w, void *mask:l)
 # the Window Manager
 A912 - InitWindows()
 A913 l NewWindow(void *storage:l, const Rect *bounds:l, const unsigned char *title:l, int visible:b, int procID:w, void *behind:l, int goAway:b, long refCon:l)

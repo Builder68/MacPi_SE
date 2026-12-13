@@ -33,11 +33,11 @@ The layout (the build products of `make -C mac`, their Finder names inside the M
       Aurora68 Apple II/      Aurora68 Apple II (the Apple II card, docs/20-apple-ii-card.md)
       Display/                Aurora68 Display, Aurora68 Screens, Aurora68 Colour, Aurora68 Depth 8
       Network/                Aurora68 Network, Aurora68 Wi-Fi, Aurora68 Bluetooth, Aurora68 Ping
-      System/                 Aurora68 Slots, Aurora68 Log, Aurora68 Status
+      System/                 Aurora68 Slots, Aurora68 Log, Aurora68 Status, Aurora68 Native Demo
       Lagoon/                 Lagoon, Lagoon EtherTalk, Lagoon Read Me     (with --lagoon: network shares on the
                               desktop through AppleShare, docs/09 "Lagoon on the programs disk")
       Extensions (to install)/  Aurora68 Disk, Aurora68 Machine, Aurora68 Screen Setup, Aurora68 Sound,
-                              Aurora68 Menu Extras, Aurora68 Agent, Read Me     (stage and disk only;
+                              Aurora68 Menu Extras, Aurora68 Agent, Aurora68 Native, Read Me     (stage and disk only;
                               install puts them into the System Folder)
 
 --remove-old takes away the programs' files under their names before 21 November 2026 (PiPlay,
@@ -69,6 +69,7 @@ APPS = [
     ('Aurora68-Slots.bin', 'System', 'Aurora68 Slots'),
     ('Aurora68-Log.bin', 'System', 'Aurora68 Log'),
     ('Aurora68-Status.bin', 'System', 'Aurora68 Status'),
+    ('Aurora68-NativeDemo.bin', 'System', 'Aurora68 Native Demo'),
 ]
 EXTENSIONS = [
     ('Aurora68-Disk.bin', 'Aurora68 Disk'),
@@ -81,6 +82,7 @@ EXTENSIONS = [
     ('Aurora68-Mouse.bin', 'Aurora68 Mouse'),
     ('Aurora68-Keyboard.bin', 'Aurora68 Keyboard'),
     ('Aurora68-Accelerator.bin', 'Aurora68 Accelerator'),
+    ('Aurora68-Native.bin', 'Aurora68 Native'),
 ]
 # control panels among them (1 December 2026): install puts these into the System Folder's Control Panels folder
 CONTROL_PANELS = {'Aurora68 Mouse', 'Aurora68 Keyboard', 'Aurora68 Accelerator'}
@@ -132,6 +134,9 @@ Aurora68 Video Decoder - QuickTime's Cinepak, Apple Video, Animation and Graphic
     films (.mpg, types MPEG and MPG) opened as QuickTime movies, their pictures and MP2 sound decoded
     by the card. Needs QuickTime 2.0 or later; without the card QuickTime's own decompressors are used,
     and an MPEG-1 film opens with a line saying that it needs the card.
+Aurora68 Native - lets programs run code on the Pi's ARM core (Gestalt 'a68n', sdk/native in the
+    Aurora68 sources): only programs written for it use it; Aurora68 Native Demo shows it. Off in
+    Classic Mode. Needs kernel 0.23 or later.
 """
 
 

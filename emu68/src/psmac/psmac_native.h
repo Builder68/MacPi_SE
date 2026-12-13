@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: MPL-2.0
+ *
+ * psmac_native.h — native ARM calls from the Macintosh (13 December 2026, docs/08 item 192, sdk/native/README.md).
+ *
+ * A Mac program hands the kernel a block of AArch64 code (an "ARM image", built with sdk/native) and calls into it;
+ * the code runs on core 0, the 68k's own core, while the 68k waits for its answer. The Mac reaches the kernel through
+ * one page of the slot-9 window (psmb.h, PSMB_OFF_NATIVE) that the kernel leaves unmapped, so that every access to it
+ * traps to core 0: at $F905F000 in 32-bit mode and $0095F000 in 24-bit mode (the window's 24-bit alias).
+ *
+ * The Mac writes the address of a parameter block (struct a68n_block, 68k logical, either mode) to A68N_REG_CALL; the
+ * kernel carries out the block's operation before the write completes and leaves its answer in the block. Everything
+ * is big-endian, the 68k's order and the kernel's. This header is the kernel's copy of the interface; the Mac's is
+ * sdk/native/a68native.h and the ARM code's sdk/native/a68arm.h (keep the three in step: the static asserts here and
+ * in a68native.h check the sizes).
+ */
+#ifndef PSMAC_NATIVE_H
+#define PSMAC_NATIVE_H
+#include <stdint.h>
+
+/* the page's registers (offsets in the page) */
+#define A68N_REG_CALL     0x00u     /* W32: the address of a parameter block; the operation is done when the write returns */
+#define A68N_REG_ID       0x04u     /* R32: A68N_MAGIC */
+#define A68N_REG_VERSION  0x08u     /* R32: A68N_VERSION */
+#define A68N_REG_STATUS   0x0Cu     /* R32: the last operation's status (signed) */
+
+#define A68N_MAGIC        0x4136384Eu   /* 'A68N': a parameter block's first long, and the ID register */
+#define A68N_VERSION      1u
+
+/* operations (struct a68n_block.op) */
+#define A68N_OP_INFO      0u        /* arg[0..2] <- version, images loaded, bytes of images; result <- flags (A68N_INFO_*) */
+#define A68N_OP_LOAD      1u        /* arg[0] = the image's address, arg[1] = its length -> handle */
+#define A68N_OP_CALL      2u        /* handle, sel, arg[0..5] -> result (64 bits), time_us */
+#define A68N_OP_FREE      3u        /* handle */
+
+#define A68N_INFO_ON      1u        /* calls are allowed now (not in Classic Mode) */
+
+/* status (struct a68n_block.status) */
+#define A68N_OK            0
+#define A68N_E_BLOCK      -1        /* the block is not in RAM, or its magic is wrong */
+#define A68N_E_OP         -2        /* an operation this kernel does not know */
+#define A68N_E_MEMORY     -3        /* no room for the image (or too many images) */
+#define A68N_E_IMAGE      -4        /* not an ARM image, or a damaged one */
+#define A68N_E_HANDLE     -5        /* no such image */
+#define A68N_E_FAULT      -6        /* the ARM code stopped with an exception (a bad address, mostly): see the Pi's log */
+#define A68N_E_OFF        -7        /* native calls are off: Classic Mode, mac.native=off or mac.mmu=full */
+#define A68N_E_ADDRESS    -8        /* the image is not in RAM */
+
+/* the parameter block, 64 bytes, anywhere in the Mac's RAM */
+struct a68n_block {
+    uint32_t magic;       /* A68N_MAGIC */
+    uint16_t op;          /* A68N_OP_* */
+    int16_t  status;      /* <- A68N_OK or A68N_E_* */
+    uint32_t handle;      /* <- LOAD; -> CALL, FREE */
+    uint32_t sel;         /* -> CALL: the image's own selector, its second argument */
+    uint32_t arg[6];      /* -> CALL: the arguments; LOAD: arg[0] address, arg[1] length; <- INFO */
+    uint32_t result_hi;   /* <- CALL: the 64-bit result */
+    uint32_t result_lo;
+    uint32_t time_us;     /* <- CALL: how long the ARM code ran */
+    uint32_t reserved[3];
+};
+_Static_assert(sizeof(struct a68n_block) == 64, "struct a68n_block is 64 bytes");
+
+/* the ARM image (an 'ARMc' resource, or any block of memory): this header, then the code and data linked at 0 */
+#define A68N_IMAGE_MAGIC  0x41363841u   /* 'A68A' */
+struct a68n_image {
+    uint32_t magic;       /* A68N_IMAGE_MAGIC */
+    uint16_t version;     /* 1 */
+    uint16_t header;      /* sizeof(struct a68n_image): the image's bytes start here */
+    uint32_t entry;       /* the entry point, from the first byte after the header (the image links at 0) */
+    uint32_t size;        /* bytes of code and data after the header */
+    uint32_t bss;         /* zeroed bytes after them */
+    uint32_t relocs;      /* the number of 64-bit absolute addresses to move (offsets after the image's bytes, 4 each) */
+    uint32_t flags;       /* 0 */
+    uint32_t crc;         /* CRC-32 of the bytes after the header, relocations included */
+};
+_Static_assert(sizeof(struct a68n_image) == 32, "struct a68n_image is 32 bytes");
+
+/* what the ARM code is given (its first argument). Grows at the end only; version says how far. */
+struct a68n_env {
+    uint32_t version;                             /* 1 */
+    uint32_t mac_ram;                             /* bytes of the Mac's RAM */
+    void     (*log)(const char *fmt, ...);        /* a line to the Pi's log (printf's formats, kprintf) */
+    uint64_t (*micros)(void);                     /* microseconds since the Pi started */
+    void    *(*mac_ptr)(uint32_t addr, uint32_t len);   /* the Mac's logical address as a pointer, if all len bytes are RAM; 0 if not */
+};
+
+/* the kernel side (psmac_native.c) */
+int  psmac_native_enabled(void);
+int  psmac_native_access(uint32_t addr, int size, int write, uint32_t data, uint32_t *val);
+
+#endif

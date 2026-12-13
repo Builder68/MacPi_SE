@@ -49,6 +49,10 @@
 #define PSMB_OFF_DISPLAY2    0x59000         /* struct psmb_display of the SE board's HDMI screen (below, "Two screens") */
 /* 0x52000 and 0x5A000: the Aurora68 Agent's transfer buffer and request block (below, PSMB_OFF_AGENTBUF, PSMB_OFF_AGENT) */
 #define PSMB_OFF_DRIVES      0x5B000         /* struct psmb_drives: the disk images' period drive (below, "The drive") */
+#define PSMB_OFF_NATIVE      0x5F000         /* one page left unmapped: native ARM calls (psmac_native.h; 13 December 2026) */
+/* the native page in the window (0xF905F000) or in its 24-bit alias a megabyte on (0xF995F000) */
+#define PSMB_IS_NATIVE(p)    ((((p) & ~0xfffu) == PSMB_WIN_PHYS + PSMB_OFF_NATIVE) || \
+                              (((p) & ~0xfffu) == PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_NATIVE))
 
 /* ---- The drive (8 December 2026, docs/08 item 187, psmac_disktime.c) ---------------------------------------
    PiDisk's volumes (disk images on the SD card or in the container) answer as fast as the Pi reads them, a
@@ -644,6 +648,7 @@ struct psmb_header {
 #define PSMB_FEAT_NET        (1u << 1)
 #define PSMB_FEAT_RTC        (1u << 2)
 #define PSMB_FEAT_HID        (1u << 3)
+#define PSMB_FEAT_NATIVE     (1u << 4)       /* native ARM calls from the Mac (psmac_native.h) */
 
 struct psmb_service {          /* 32 bytes */
     uint16_t type;             /* PSMB_SVC_* , 0 = empty */

@@ -164,6 +164,9 @@ static inline uintptr_t pi_phys(uint32_t p)
     p = norm_phys(p);
     if (p < ram_size) return ram_phys + p;
     if (p >= 0x40000000u && p < 0x50000000u) return rom_phys + (p & (PSMAC_ROM_SIZE - 1));
+    /* the native page (psmac_native.h) stays unmapped in both of the window's forms: the Mac's accesses to it trap
+       to core 0, which carries out the native call there (psmac_io_write) */
+    if (PSMB_IS_NATIVE(p)) return 0;
     if (slot_win_phys && p >= PSMB_WIN_PHYS && p < PSMB_WIN_PHYS + PSMB_WIN_SIZE) return slot_win_phys + (p - PSMB_WIN_PHYS);
     /* the same megabyte once more at $F9900000: NuBus geometry puts the slot's 24-bit megabyte
        ($900000-$9FFFFF) there in 32-bit space, and the ROM's screen set-up addresses the video

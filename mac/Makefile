@@ -33,7 +33,7 @@ CORE_SRC = $(wildcard $(CORE)/*.c)
 CORE_H   = $(wildcard $(CORE)/include/*.h)
 SANITIZE ?= -fsanitize=address,undefined
 
-all: $(B)/psmac-se.declrom $(B)/Aurora68-Machine.bin $(B)/Aurora68-Disk.bin $(B)/Aurora68-Network.bin $(B)/Aurora68-WiFi.bin $(B)/Aurora68-Bluetooth.bin $(B)/Aurora68-Status.bin $(B)/Aurora68-Ping.bin $(B)/Aurora68-Screens.bin $(B)/Aurora68-Colour.bin $(B)/Aurora68-Log.bin $(B)/Aurora68-Depth.bin $(B)/Aurora68-MenuExtras.bin $(B)/Aurora68-Mouse.bin $(B)/Aurora68-Keyboard.bin $(B)/Aurora68-Accelerator.bin $(B)/Aurora68-ScreenSetup.bin $(B)/Aurora68-Display.bin $(B)/Aurora68-Sound.bin $(B)/Aurora68-Slots.bin $(B)/Aurora68-Play.bin $(B)/Aurora68-Agent.bin $(B)/Aurora68-VideoDecoder.bin $(B)/Aurora68-Video.bin $(B)/Aurora68-PC.bin $(B)/Aurora68-AppleII.bin $(B)/psmac.declrom $(B)/psmac_wifi.declrom $(B)/psmac_wifi_video.declrom declrom-sizes declrom-wifi-sizes declrom-se-sizes
+all: $(B)/psmac-se.declrom $(B)/Aurora68-Machine.bin $(B)/Aurora68-Disk.bin $(B)/Aurora68-Network.bin $(B)/Aurora68-WiFi.bin $(B)/Aurora68-Bluetooth.bin $(B)/Aurora68-Status.bin $(B)/Aurora68-Ping.bin $(B)/Aurora68-Screens.bin $(B)/Aurora68-Colour.bin $(B)/Aurora68-Log.bin $(B)/Aurora68-Depth.bin $(B)/Aurora68-MenuExtras.bin $(B)/Aurora68-Mouse.bin $(B)/Aurora68-Keyboard.bin $(B)/Aurora68-Accelerator.bin $(B)/Aurora68-Native.bin $(B)/Aurora68-NativeDemo.bin $(B)/Aurora68-ScreenSetup.bin $(B)/Aurora68-Display.bin $(B)/Aurora68-Sound.bin $(B)/Aurora68-Slots.bin $(B)/Aurora68-Play.bin $(B)/Aurora68-Agent.bin $(B)/Aurora68-VideoDecoder.bin $(B)/Aurora68-Video.bin $(B)/Aurora68-PC.bin $(B)/Aurora68-AppleII.bin $(B)/psmac.declrom $(B)/psmac_wifi.declrom $(B)/psmac_wifi_video.declrom declrom-sizes declrom-wifi-sizes declrom-se-sizes
 
 $(B)/%.o: %.s
 	@mkdir -p $(B)
@@ -299,6 +299,39 @@ $(B)/pidepth.elf: $(C_KIT) $(B)/pidepth.o c/app.ld
 	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/pidepth.o $(LIBGCC)
 $(B)/Aurora68-Depth.bin: $(B)/pidepth.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Depth 8" --creator PIDP --size 64 --icons depth -o $@
+# ---- native ARM code from the Mac (sdk/native/README.md, docs/08 item 192, 13 December 2026): the "Aurora68 Native"
+# extension (Gestalt 'a68n'), and Aurora68 Native Demo, whose ARM half is built for big-endian AArch64 with the SDK's
+# link and packed by mkblob.py into a C array the 68k program carries.
+SDKN    = ../sdk/native
+ARMCC   = aarch64-linux-gnu-gcc
+ARMLD   = aarch64-linux-gnu-ld
+ARMFLAGS = -mbig-endian -march=armv8-a -O2 -std=gnu99 -ffreestanding -fno-pic -fno-pie -mcmodel=small \
+           -mno-outline-atomics -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+           -Wall -Wextra -Wno-unused-parameter -I$(SDKN)
+$(B)/Aurora68-Native.bin: $(B)/a68ninit.bin.raw ../tools/mac/mkinit.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/mkinit.py --init $(B)/a68ninit.bin.raw --name "Aurora68 Native" --icons machine -o $@
+$(B)/a68ninit.o: native/a68ninit.s
+	@mkdir -p $(B)
+	$(AS) -o $@ $<
+$(B)/native/a68arm_rt.o: $(SDKN)/a68arm_rt.c $(SDKN)/a68arm.h
+	@mkdir -p $(B)/native
+	$(ARMCC) $(ARMFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -c -o $@ $<
+$(B)/native/demo_arm.o: native/demo_arm.c native/mandel.h $(SDKN)/a68arm.h
+	@mkdir -p $(B)/native
+	$(ARMCC) $(ARMFLAGS) -c -o $@ $<
+$(B)/native/demo_arm.elf: $(B)/native/demo_arm.o $(B)/native/a68arm_rt.o $(SDKN)/a68arm.ld
+	$(ARMLD) -EB -T $(SDKN)/a68arm.ld --emit-relocs --no-warn-rwx-segments -o $@ $(B)/native/demo_arm.o $(B)/native/a68arm_rt.o
+$(B)/native/demo_armc.h: $(B)/native/demo_arm.elf $(SDKN)/mkblob.py
+	$(PY) $(SDKN)/mkblob.py $< -o $(B)/native/demo_arm.armc --c demo_armc $@
+$(B)/native/demo.o: native/demo.c native/mandel.h $(SDKN)/a68native.h $(B)/native/demo_armc.h c/toolbox.h $(B)/toolbox_gen.h
+	$(CC) $(CFLAGS) -I$(B)/native -Inative -c -o $@ $<
+$(B)/native/demo.elf: $(C_KIT) $(B)/native/demo.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/native/demo.o $(LIBGCC)
+$(B)/Aurora68-NativeDemo.bin: $(B)/native/demo.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Native Demo" --creator A68D --size 256 --icons accel -o $@
+native: $(B)/Aurora68-Native.bin $(B)/Aurora68-NativeDemo.bin
+.PHONY: native
+
 $(B)/Aurora68-Log.bin: $(B)/pilog.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Log" --creator PILG --size 256 --icons log -o $@
 
