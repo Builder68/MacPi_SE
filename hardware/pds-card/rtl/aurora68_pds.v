@@ -75,8 +75,10 @@
 `timescale 1ns/100ps
 module aurora68_pds #(
     parameter STOCK_BITS = 6,           // stock-mode /RESET pulse: 2^6 ticks of 32.7 us = 2.1 ms
-    parameter C8M_STAGES = 3            // 3: C8M's edges seen after two flip-flops, as on the PiStorm; 2: one
+    parameter C8M_STAGES = 3,           // 3: C8M's edges seen after two flip-flops, as on the PiStorm; 2: one
                                         // stage less, for a PI_CLK of 100 MHz or below (tb/tb_card_bbu.v)
+    parameter HOLD_TICKS = 6            // PI_CLK ticks the address and write data stay driven after the strobes
+                                        // rise: 6 = 30 ns at 200 MHz, the 68000's hold (3 at 100 MHz)
   ) (
     // ---- the Pi (GPIO numbers as in emu68/src/pistorm/ps_protocol.h) ----
     output reg      PI_TXN_IN_PROGRESS, // GPIO0
@@ -383,7 +385,7 @@ module aurora68_pds #(
   reg        last_berr = 1'b0;
   reg [2:0]  e_low_cnt = 3'd7;            // C8M falling edges since E fell (7: not known yet)
   reg [1:0]  e_hi_cnt = 2'd0;             // C8M rising edges since E rose, within a 6800 cycle
-  reg [2:0]  txn_delay = 3'd0;
+  reg [3:0]  txn_delay = 4'd0;            // S0: ticks left of the address and data hold
   reg        as_r = 1'b1, uds_r = 1'b1, lds_r = 1'b1, rw_r = 1'b1, vma_r = 1'b1;
 
   always @(posedge c200m) begin
@@ -503,17 +505,18 @@ module aurora68_pds #(
         uds_r <= 1'b1;
         lds_r <= 1'b1;
         vma_r <= 1'b1;
-        txn_delay <= 3'b010;
+        txn_delay <= HOLD_TICKS;
         state <= S_S0;
       end
-      S_S0: begin                         // address and data held two ticks (10 ns at 200 MHz) past the strobes,
-        txn_delay <= {txn_delay[1:0], 1'b0};   // then let go together with the Pi's wait: the Pi's next latch
-        if (txn_delay[2]) begin           // writes (transparent while its strobe is high) can then never reach
-          PI_TXN_IN_PROGRESS <= 1'b0;     // the bus of the cycle that is ending (tb/tb_card_bbu.v, fast Pi)
+      S_S0: begin                         // address and data held HOLD_TICKS past the strobes (30 ns, as a
+        if (txn_delay != 4'd0)            // 68000 holds them), then let go together with the Pi's wait: the
+          txn_delay <= txn_delay - 4'd1;  // Pi's next latch writes (transparent while its strobe is high) can
+        if (txn_delay == 4'd1) begin      // then never reach the bus of the cycle that is ending
+          PI_TXN_IN_PROGRESS <= 1'b0;     // (tb/tb_card_bbu.v: a fast Pi, and the IWM's write data hold)
           d_wr_oe <= 1'b0;
           a_oe <= 1'b0;
         end
-        if (c8m_rising && txn_delay == 3'd0) begin   // (PI_TXN_IN_PROGRESS is not touched here: the Pi may
+        if (c8m_rising && txn_delay == 4'd0) begin   // (PI_TXN_IN_PROGRESS is not touched here: the Pi may
           rw_r <= 1'b1;                   //  already have started its next transaction, which sets it again)
           state <= S_IDLE;
         end

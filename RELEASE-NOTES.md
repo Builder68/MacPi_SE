@@ -1,5 +1,13 @@
 # Aurora68 release notes
 
+## Unreleased
+
+- **Card P's CPLD holds the address and write data 30 ns after the strobes** (`HOLD_TICKS`), as a 68000 does;
+  the end-of-cycle fix of 12 December let go after 10 ns, too soon for the IWM's 10 ns write data hold after /DEV. The
+  testbench against the gate array now also drives an IWM (floppy reads and writes through the card, SE and
+  Plus-class clocks), from the same outside audit (docs/08 item 190). Hardware only, not in a download: Card P stays
+  on hold and the kernel is unchanged. It came in just after 0.23 was tagged.
+
 ## 0.23 — native ARM programs (Quake with sound, a web browser), Classic Mode and period accelerators, an installer on the Mac (13 December 2026)
 
 A 68k release. To update, replace `kernel8.img` and `Aurora68-Apps.img` on the card and keep your `config.txt`,

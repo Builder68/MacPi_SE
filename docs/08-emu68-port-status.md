@@ -8886,6 +8886,20 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      mutants, one of them the old S0. BBU.v is not in the repository and the script skips without it. Neither it
      nor `run_tests.sh` could be run in the environment that merged them (no Icarus Verilog); the audit's figures
      are quoted in `rtl/README.md` as theirs.
+   - **Follow-up: the IWM (13 December 2026, taken in after 0.23 was tagged).** The auditor added the IWM to the
+     testbench (`iwm.v`, a re-implementation of the 343-0041-A, also not in the repository; `IWM=` names it, and
+     without it the testbench is built with `-DNO_IWM`). It showed that the end-of-cycle fix above let go of the write
+     data 9 ns after /DEV rose, against the IWM's 10 ns hold, and 14 ns after the strobes against a 68000's 30. The
+     CPLD now holds the address and write data `HOLD_TICKS` after the strobes (6 = 30 ns at 200 MHz, 3 at 100 MHz),
+     which costs PI_TXN_IN_PROGRESS 20 ns more at the end of each cycle. The testbench checks one /DEV per access,
+     A0-A3 setup, the mode and status registers, the phase lines and drive enables, a GCR stream read through the
+     data register and eight GCR bytes written through the handshake register, with FCLK on C16M (the SE, mode $17)
+     and on C8M (the Plus class, mode $1F); a new check fails any write data released within 30 ns of the strobes.
+     One case is not the card's: when the access that sets Q7 waits for the video, the first byte can miss the IWM
+     model's first load, and the reference 68000 does the same (`-DIWM_SWEEP`: 2 of 160 for each). The auditor's
+     figures (every corner passing, 7451 checks without `iwm.v`, 8488-8489 with it) are in `rtl/README.md`;
+     they were again not rerun here (no Icarus Verilog, no `BBU.v` or `iwm.v`). It changes no file in the release
+     zips: Card P is hardware on hold, and the kernel's side of the transport is unchanged.
    - **Kernel (taken in; `psmac_gpio.c`, `psmac_board_se.c`):**
      - Card P's status after the start's reset pulse: when bit 12 says Card P, up to 100 ms for the grant (bit
        11), and the reason if it never comes. The classic PiStorm's CPLD returns `{ipl, 13'd0}` (`ref-pistorm`

@@ -9,7 +9,7 @@
 | `tb/tb_card.v` | the testbench: a behavioural Macintosh SE (C16M, C8M, E, the 68000 still in its socket, the gate array's /DTACK, /VPA, /BERR and video hold-off, RAM, a VIA), the card's latches, and the Pi's register sequences from `psmac_gpio.c` |
 | `run_tests.sh` | runs the testbench, then four broken copies of the design that it must catch |
 | `tb/tb_card_bbu.v` | the card against `BBU.v`, a re-implementation of the SE's gate array that is cycle-exact with a gate-level model of its die (not in this repository): RAM with the video and sound fetches, the overlay, /DTACK, /VPA, /BERR, the SCC's and the 5380's strobes come from the gate array itself; DRAM, VIA, SCC and 5380 timing checkers; a reference 68000 that calibrates them |
-| `run_bbu_tests.sh` | `BBU=/path/to/BBU.v ./run_bbu_tests.sh`: the C8M-lag and Pi-clock corners, the reference 68000, three broken copies; skipped without `BBU.v` |
+| `run_bbu_tests.sh` | `BBU=/path/to/BBU.v IWM=/path/to/iwm.v ./run_bbu_tests.sh`: the C8M-lag and Pi-clock corners, the reference 68000, three broken copies; skipped without `BBU.v`, the IWM's checks left out without `iwm.v` |
 | `../PROTOCOL.md` | the register map |
 
 ## What it does
@@ -64,7 +64,7 @@ off the bus, both behaviours are modelled and handled, and a scope on a real SE 
 
 An outside audit wrote `tb/tb_card_bbu.v` and `run_bbu_tests.sh` and ran them; their figures follow. They have not
 been rerun in the environment that merged them (it has no Icarus Verilog). `run_bbu_tests.sh` with Icarus Verilog 14
-(dev): **7451 checks pass at every corner** (C8M at the slot 10 and 30 ns
+(dev): **every corner passes**, 7451 checks without `iwm.v` and 8488-8489 with it (C8M at the slot 10 and 30 ns
 behind the gate array's pin, the Pi's clock at 200 and 100 MHz, 5 ns for the CPLD's output and the switch on /AS),
 and the reference 68000 passes the same checkers with /AS 30 ns and 60 ns (its limit) after C8M rises. What it showed:
 
@@ -75,8 +75,25 @@ and the reference 68000 passes the same checkers with /AS 30 ns and 60 ns (its l
 - **The end of a cycle.** Until 12 December the address and write data stayed driven until the C8M rising edge in S0,
   while PI_TXN_IN_PROGRESS had dropped 5 ns after the strobes: a Pi that began its next transaction at once
   (its latches are transparent while its strobe is high) put the next address and data on the bus 10-15 ns after /AS
-  rose, inside the 30 ns a 68000 holds them. Now both are let go together with PI_TXN_IN_PROGRESS, 10 ns after the
-  strobes; the Pi's next latch writes cannot reach the bus of a cycle that is ending.
+  rose, inside the 30 ns a 68000 holds them. Now both are let go together with PI_TXN_IN_PROGRESS, `HOLD_TICKS`
+  after the strobes; the Pi's next latch writes cannot reach the bus of a cycle that is ending. The first version of
+  that fix (the same afternoon) let go after two ticks, 10 ns: with the IWM in the testbench (the evening of 12
+  December, `iwm.v`, a re-implementation of the 343-0041-A) that left its write data driven only 9 ns after /DEV
+  rose, against its 10 ns hold, and 14 ns after the strobes against a 68000's 30. `HOLD_TICKS = 6` (30 ns at
+  200 MHz; 3 at 100 MHz) drives them 34 ns after the strobes and 29 ns after /DEV, and costs PI_TXN_IN_PROGRESS
+  20 ns more at the end of each cycle.
+- **The IWM.** The gate array's /IWM is a decode of $Dxxxxx and /AS with nothing registered, so /DEV follows /AS
+  directly; the IWM latches A0-A3 when /DEV falls and takes write data when it rises. Through the card: one /DEV per
+  access, never a glitch; A0-A3 set up 61 ns or more; the mode register read back from the status register; the
+  four phase lines and both drive enables; a GCR stream read through the data register in order (a 2 us pause after each nibble, as
+  `mac.iwmgap` once was; 1.2, 0.9 and 0.6 us read as cleanly, though a card access is too slow here to test the guard
+  closely) and eight GCR bytes written through the handshake register and decoded back from
+  WRDATA without an underrun, at the usual Pi and at the fast one, with the IWM on C16M (mode $17, as the SE ROM
+  writes it; docs/08 item 191) and on C8M (mode $1F, the Plus-class boards). One exception, which is not the card's: when the access that sets Q7 and carries
+  the first byte waits for the video (the BBU holds /DTACK back, /DEV low up to 965 ns), the IWM model's first load
+  (one bit cell after Q7) can come before the byte, which it takes when /DEV rises. A sweep over 160 positions
+  (`-DIWM_SWEEP`) gave 2 such misses for the card and 2 for the reference 68000; the testbench reports a miss of the
+  first byte and fails any later underrun.
 - **Write strobes in S3** (a 68000 asserts them in S4): harmless here, because the data has been driven since S2 and
   the gate array times CAS, /IOW and the SCC's strobes from its own states. Moving them to S4 changed no margin.
 - Read data was valid 72-93 ns (RAM), 160 (ROM), 52-72 (VIA, a 1 MHz part's 395 ns), 395-415 (SCC) and 112-132 (5380)
