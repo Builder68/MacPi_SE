@@ -9114,3 +9114,27 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      02 let go") and the heartbeat finds nothing left in KeyMap. Not tested: a real Pi (the tester's Zero 2
      W), Bluetooth keyboards and mice, the 24/32-bit alert itself (the test image starts without it), the startup
      key combinations beyond Shift, A/UX on the solo board.
+
+198. **24-bit mode for one start only on the solo board (15 December 2026, the fork's build 2).** The tester, on
+   the Pi Zero 2 W with the fork's first version (item 197): a disk with System 6.0.8 and System 7.1.2 and System
+   Picker to switch between them. Starting 6.0.8 now shows the ROM's alert that offers to restart in 24-bit mode
+   (System 6 cannot run in 32-bit mode), and the mouse answers it; but after System Picker switches back, System
+   7.1.2 bombs in the Finder with "bad F-Line instruction". With 0.23.1 the switch back never did.
+   - *Why.* The alert's restart writes 24-bit mode into parameter RAM byte $8A (bit 0 the mode, bit 2 the next
+     start's), and nothing writes it back: the ROM starts whatever System is blessed in the mode the byte says, as a
+     real IIci does. Until item 197 nobody could answer the alert, so the byte never left 32-bit mode. In QEMU with a
+     copy of the tester's disk: 7.1.2 with the byte as the kernel's defaults ($05) reaches the Finder; with $00
+     (`mac.xpram=8a:00`) PiVideo opens in 24-bit mode and the Finder bombs as in the tester's photograph, with the new
+     kernel and with 0.23.1's alike. So the ADB devices let the byte change, and System 7.1.2 in 24-bit mode on
+     Aurora68 is an older fault, not found yet (a real IIci runs 7.1.2 in 24-bit mode; MMU or cache behaviour of the
+     emulated 68040 in 24-bit mode is the first suspect).
+   - *What was done* (the tester's choice between this and finding the 24-bit fault first): the solo board notes the
+     mode each start reads from $8A (the first read after the 68k's RESET). A start in 24-bit mode keeps it; 30 s
+     into that start, and again at its RESET, bits 0 and 2 are set again, so the next start, and `pram.bin` on the
+     card, are in 32-bit mode. A System that runs in 32-bit mode then always starts so, without a question; System 6
+     asks at each start. `mac.pram8a=keep` (until now the compact boards' option) leaves the byte as the Mac writes
+     it. The 24-bit fault itself remains open.
+   - *Tested (QEMU, the tester's disk, System 7.1.2 blessed).* With `mac.xpram=8a:00` the start is in 24-bit mode and
+     the log says "32-bit mode put back for the next one (30 s into the start, $00 -> $05)"; with $05 the start is in
+     32-bit mode, nothing is changed and the Finder comes up. Not tested: the restart path (the bomb's Restart button
+     left the broken System hung in QEMU), System 6.0.8's alert and its 24-bit start in QEMU, the Pi.

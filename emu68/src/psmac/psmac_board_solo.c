@@ -101,6 +101,24 @@ static void pram_set(int addr, uint8_t v)
     rtc.pram[addr & 0xff] = v;
     pram_gen++; pram_changed_at = cnt_now();
 }
+/* 24-bit mode for one start only (docs/08 item 198). System 6 cannot run in 32-bit mode: the ROM offers to restart
+   in 24-bit mode and writes that into byte $8A (bit 0 now, bit 2 the next start). A real IIci keeps it, and the
+   System 7.1.2 a System Picker starts next then comes up in 24-bit mode, where it bombs in the Finder on Aurora68
+   ("bad F-Line instruction", 15 December 2026). So a start in 24-bit mode keeps it, and 32-bit mode is put back
+   once that start is under way (30 s after the ROM read the byte) and at its RESET: a System that can run in
+   32-bit mode always starts so, and System 6 asks each time. mac.pram8a=keep leaves the byte as the Mac writes it. */
+static int addr24_keep = -1, addr24_boot, addr24_read;   /* -1 not yet read; this start in 24-bit mode; byte read */
+static uint64_t addr24_at;
+static void addr24_restore(const char *when)
+{
+    if (addr24_keep < 0) { const char *o = psmac_option("mac.pram8a"); addr24_keep = o && o[0] == 'k'; }
+    if (addr24_keep || !addr24_boot || (rtc.pram[0x8a] & 0x05) == 0x05) { addr24_boot = 0; return; }
+    uint8_t was = rtc.pram[0x8a];
+    pram_set(0x8a, (uint8_t)(was | 0x05));
+    addr24_boot = 0;
+    kprintf("[PSMAC:SOLO] parameter RAM $8A: this start is in 24-bit mode (System 6's restart); 32-bit mode put back "
+            "for the next one (%s, $%02x -> $%02x; mac.pram8a=keep to leave it)\n", when, was, rtc.pram[0x8a]);
+}
 static void pram_from_card(void)
 {
     extern const uint8_t *psmac_card_pram(int *state, uint32_t *len);
@@ -142,6 +160,9 @@ static void rtc_execute(uint8_t data)
         if (rtc.cmd & 0x80) {
             extern uint8_t psmac_startup_read(int addr, uint8_t real);   /* $78-$7B: slot 9's PiDisk while an image may start the Mac (psmac_mbox.c) */
             rtc.dir = 1; rtc.byte = psmac_startup_read(rtc.xpaddr, rtc.pram[rtc.xpaddr]); rtc.state = 0;
+            if (rtc.xpaddr == 0x8a && !addr24_read) {        /* the mode this start is in */
+                addr24_read = 1; addr24_boot = !(rtc.byte & 1); addr24_at = cnt_now();
+            }
         }
         else { rtc.state = 3; rtc.byte = 0; rtc.bits = 0; }
         return;
@@ -779,11 +800,15 @@ unsigned psmac_solo_ipl(void)
 void psmac_solo_service(void)
 {
     if (!psmac_board_solo) return;
-    lock(); via_timers(via_now()); psmac_adb_solo_poll(); set_level(); unlock();
+    lock(); via_timers(via_now()); psmac_adb_solo_poll(); set_level();
+    if (addr24_boot && cnt_now() - addr24_at > 30 * cnt_frq()) addr24_restore("30 s into the start");
+    unlock();
 }
 void psmac_solo_reset(void)
 {
     lock();
+    addr24_restore("at the restart");
+    addr24_read = 0;
     uint64_t now = via_now();
     via.orb = via.ora = via.ddrb = via.ddra = via.acr = via.pcr = via.ifr = via.ier = 0; via.t1_run = via.t2_run = 0;
     via.next_vbl = now + VBL_TICKS; rtc.next_second = now + VIA_HZ;
