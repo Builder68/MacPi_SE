@@ -267,6 +267,8 @@ const char *psmac_cpld_name(uint32_t uc)
         { 0x00336000, "EPM570 bitstream_long_hold" }, { 0x00338451, "EPM570 bitstream_longer_hold" }, { 0x0033700A, "EPM570 bitstream_original" },
         { 0x00187AFD, "MAX V 5M240Z maxv_bitstream" },
         { 0x00105D01, "MacPi SE, version 1 (hardware/macpi-se)" },     /* this fork's own: 00105Dnn, nn the version */
+        { 0x00105F01, "MacPi, Plus build, version 1" },     /* github.com/Builder68/MacPi: 00105Fnn and 001055nn */
+        { 0x00105501, "MacPi, 512Ke build with SCSI, version 1" },
         { 0x00105E02, "Card P's logic for a PiStorm Rev B on the SE's slot, test 2" },     /* this fork's own: 00105Enn, nn the test version */
         { 0x0017558D, "Card P's logic for a PiStorm Rev B on the SE's slot, test 2, first file" },   /* the same logic, with Quartus's checksum */
     };
