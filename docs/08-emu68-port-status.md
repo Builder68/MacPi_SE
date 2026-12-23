@@ -9138,3 +9138,52 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      the log says "32-bit mode put back for the next one (30 s into the start, $00 -> $05)"; with $05 the start is in
      32-bit mode, nothing is changed and the Finder comes up. Not tested: the restart path (the bomb's Restart button
      left the broken System hung in QEMU), System 6.0.8's alert and its 24-bit start in QEMU, the Pi.
+199. **System 7.1.2 in 24-bit mode: RAM behind the Pi's windows (16 December 2026, the fork's build 3).** The
+   tester, reading Apple's patent on the Mac II's memory mapping unit (US 4,774,652, Dhuey and Hochsprung, 1988),
+   asked whether the 24-bit translation was what failed. The patent's Table 1 is the 24-bit to 32-bit map the
+   Mac II's HMMU makes in gates.
+   - *The map is right.* The IIci ROM has the Mac II's switch too, at $40804C20 (bit 3 of VIA2's port B, through
+     the pointer at $CEC), but chooses it only for MMU type 1. At $40804B0A it reads the type from its machine table
+     into $CB1 and installs one of four routines: none for types 0, 2 and 5-7, the VIA2 switch for 1 (HMMU), CRP and TC
+     loads for 3 (68851, $40804B86) and 4 (68030, $40804BD8). The kernel reports type 4, so the 24-bit map comes from
+     the ROM's own 68030 tables, which psmac_mmu.c walks. In the failing start (QEMU, the tester's image,
+     `mac.ram=32 mac.xpram=8a:00`) switch #4 (TC $80F84500, IS 8) mapped $000000-$7FFFFF to $00000000, $800000 to
+     $40800000, $900000-$EFFFFF to $F9000000-$FE000000 and $F00000 to $50000000: Table 1 range for range (the
+     ROM at $40800000 rather than the Mac II's $40000000, where the IIci's ROM is).
+   - *What was wrong.* With IS 8 the 68030 ignores the top byte, and the Memory Manager keeps a block's flags there:
+     a dereferenced handle to a purgeable, unlocked block is $40xxxxxx. apply_l2p maps every alias but clips the
+     runs around the Pi's own windows (pi_win: $3F000000-$3FFFFFFF, $40000000-$401FFFFF), so an access through
+     $40000000-$401FFFFF faulted, was translated to RAM and then sent to the solo board's I/O path, which has no
+     RAM: reads gave junk, writes above the frame buffer's 320 KB were lost. A temporary count in psmac_bus.c found
+     more than 8,000 such writes and 4,000 reads before the bomb, from the ROM (PCs $4080C924-$4080CB00, on blocks
+     near $3300) and from System code (PC $101FC on blocks near $AD5E0). The Finder then jumped to $79F66E, which
+     read $FFFF: the bad F-line instruction of item 198.
+   - *What was done.* psmac_bus_read and psmac_bus_write take an access whose logical address is in a Pi window
+     (in_pi_alias) and whose translation is Mac RAM from or to the RAM itself. Nothing else changes: in 32-bit mode
+     no such access happens (the 32-bit tables do not map RAM there), and the SE board's screen writes still go
+     their way. With the fault gone, item 198's workaround is no longer the default: the solo board leaves byte $8A
+     as the Mac writes it, as a real IIci's clock chip does, so the Memory control panel's 32-bit addressing switch
+     and System 6's alert last until changed. `mac.pram8a=once` brings item 198's behaviour back.
+   - *Tested (QEMU, a fresh copy of the tester's disk for each start, 32 MiB, 300 s).* 24-bit starts
+     (`mac.xpram=8a:00`): four, three to the Finder with System Picker's window and no crash, $8A left alone. 32-bit
+     starts: four, the Finder each time (one with a count: no access through a Pi window). `mac.pram8a=once`: 32-bit mode put back
+     30 s in, as with build 2. A count of every other faulting access to RAM in a 24-bit start found none: the
+     Pi-window case is the only one. On the Pi (16 December, the tester): System 7 in 24-bit mode,
+     switching with the Memory control panel and restarting, and System 6's alert, all as on a real IIci.
+   - *The early crash in one 24-bit start of four: an INIT on the tester's disk, not the emulator.* "Privilege
+     violation" at $000B157C with the SR saying user mode (and once before the fix, 15 December, `build/run-8a`).
+     The code is GemStart Universal (creator `TotS`), Total Systems' INIT for their accelerator cards, which times
+     the CPU at start: it puts its own handler on the level-1 vector $64, waits in a loop for two 60 Hz ticks (VIA
+     CA1), and its handler moves the interrupted PC on to the next step of the loop. That works only if every CA1
+     interrupt lands in its loop. The ROM's CA1 handler ($4080A296) lowers the mask to 0 while the VBL tasks run,
+     and under QEMU, much slower than a Pi, a VBL pass can outlast a tick: the next CA1 then interrupts the ROM's
+     VBL code, the INIT's handler moves *that* PC into its loop, and its exit, `move.w d3,sr`, loads the VBL code's
+     D3 ($0006; $0072 on 15 December): user mode, and the next `move.w sr,d3` traps. On 15 December the handler
+     went past the end of its six-entry table and the PC ran into zeroed RAM. No machine here has that accelerator;
+     the tester will take the INIT off the disk (16 December), so it was not followed further. The first 4 KiB of the
+     window at $40000000, which the kernel maps to the Pi's local interrupt controller (intc.c uses it there), were
+     noted above as a gap that never faults. They are not one: on Aurora68 the kernel maps both Pi windows for EL1
+     only (start_rpi64.c, PERIPH_EL0 0), the Mac's pages carry MMU_ALLOW_EL0 (psmac_mmu.c, RW_ATTR), and the 68k's
+     translated code runs at EL0. A 68k access there is a permission fault, taken by the same data-abort path as a
+     missing page (vectors.c, EC $24, no test of the fault status), and in_pi_alias sends it to RAM like the rest of
+     the window. Read from the source, 16 December; not tested by an access.

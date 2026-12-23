@@ -216,7 +216,7 @@ const struct pdg_opt pdg_opts[] = {
     { "mac.plustrace", PDG_G_DEBUG, PDG_F_ONCE, PF, "#", "200", "The first N ADB commands of the Plus's keyboard and mouse layer in the log." },
     { "mac.pluskeylog", PDG_G_DEBUG, PDG_F_ONCE, PF, "#", "100", "The first N bytes from the Plus's own keyboard in the log." },
     { "mac.plusdcd", PDG_G_DEBUG, 0, PF, "keep", 0, "keep: the SCC's DCD interrupts as the Mac sets them (by default off, since the mouse is on DCD)." },
-    { "mac.pram8a", PDG_G_DEBUG, 0, C | PDG_SOLO, "keep", 0, "keep: parameter RAM byte $8A as the Mac writes it (by default 32-bit addressing is kept on above 8 MB; on the solo board, 24-bit mode lasts one start)." },
+    { "mac.pram8a", PDG_G_DEBUG, 0, C | PDG_SOLO, "keep|once", 0, "keep: parameter RAM byte $8A as the Mac writes it (on the SE board, by default 32-bit addressing is kept on above 8 MB; the solo board keeps it by default). once: on the solo board, 24-bit mode lasts one start." },
     { "mac.bustrace", PDG_G_DEBUG, PDG_F_ONCE, BUS, "#", "400", "The first N bus cycles to the logic board in the log." },
     { "mac.buswait", PDG_G_DEBUG, PDG_F_ONCE, BUS, "1", 0, "1: how long the 68k waited for the bus, at each heartbeat." },
     { "mac.peek", PDG_G_DEBUG, PDG_F_ONCE, A, "%,#|%", "910,32", "Mac memory at HEXADDRESS (and LENGTH bytes, 64 by default) dumped at each heartbeat." },

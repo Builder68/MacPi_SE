@@ -101,23 +101,23 @@ static void pram_set(int addr, uint8_t v)
     rtc.pram[addr & 0xff] = v;
     pram_gen++; pram_changed_at = cnt_now();
 }
-/* 24-bit mode for one start only (docs/08 item 198). System 6 cannot run in 32-bit mode: the ROM offers to restart
-   in 24-bit mode and writes that into byte $8A (bit 0 now, bit 2 the next start). A real IIci keeps it, and the
-   System 7.1.2 a System Picker starts next then comes up in 24-bit mode, where it bombs in the Finder on Aurora68
-   ("bad F-Line instruction", 15 December 2026). So a start in 24-bit mode keeps it, and 32-bit mode is put back
-   once that start is under way (30 s after the ROM read the byte) and at its RESET: a System that can run in
-   32-bit mode always starts so, and System 6 asks each time. mac.pram8a=keep leaves the byte as the Mac writes it. */
+/* Byte $8A, the addressing mode (bit 0 this start, bit 2 the next), stays as the Mac writes it, as a real IIci's
+   clock chip keeps it: the Memory control panel's 32-bit addressing switch and System 6's "restart in 24-bit mode"
+   alert both take effect at the next start and last (docs/08 item 199, 16 December 2026). Until then (build 2,
+   docs/08 item 198) a start in 24-bit mode had 32-bit mode put back 30 s in and at its RESET, because System 7.1.2
+   bombed in the Finder in 24-bit mode; that was RAM reached through the Pi's windows (psmac_bus.c, in_pi_alias),
+   now fixed. mac.pram8a=once brings that behaviour back. */
 static int addr24_keep = -1, addr24_boot, addr24_read;   /* -1 not yet read; this start in 24-bit mode; byte read */
 static uint64_t addr24_at;
 static void addr24_restore(const char *when)
 {
-    if (addr24_keep < 0) { const char *o = psmac_option("mac.pram8a"); addr24_keep = o && o[0] == 'k'; }
+    if (addr24_keep < 0) { const char *o = psmac_option("mac.pram8a"); addr24_keep = !(o && o[0] == 'o'); }
     if (addr24_keep || !addr24_boot || (rtc.pram[0x8a] & 0x05) == 0x05) { addr24_boot = 0; return; }
     uint8_t was = rtc.pram[0x8a];
     pram_set(0x8a, (uint8_t)(was | 0x05));
     addr24_boot = 0;
     kprintf("[PSMAC:SOLO] parameter RAM $8A: this start is in 24-bit mode (System 6's restart); 32-bit mode put back "
-            "for the next one (%s, $%02x -> $%02x; mac.pram8a=keep to leave it)\n", when, was, rtc.pram[0x8a]);
+            "for the next one (%s, $%02x -> $%02x; mac.pram8a=once)\n", when, was, rtc.pram[0x8a]);
 }
 static void pram_from_card(void)
 {

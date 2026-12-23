@@ -1465,6 +1465,11 @@ void psmac_trace(uint32_t n) { trace_left = n; }
 uint32_t psmac_watch_page;               /* mac.watchpage= (psmac_bus_write) */
 uint32_t psmac_watch_pcs[4];             /* mac.watchpc= (psmac_bus_write), up to four blocks */
 uint64_t psmac_fault_pc, psmac_fault_a7;   /* JIT's 68k PC (block granularity) and A7 at the fault */
+/* A logical address inside the Pi's own windows, which the 68k's map leaves out (psmac_mmu.c, pi_win): $3Fxxxxxx and
+   $40000000-$401FFFFF. In 24-bit mode the 68030 ignores the top byte, and a pointer that keeps the Memory Manager's
+   flags there ($40: a purgeable block) reaches Mac RAM through them. Such an access faults and is RAM, not the
+   motherboard's (docs/08 item 199). */
+static inline int in_pi_alias(uint64_t a) { return (a >> 24) == 0x3f || (a & ~0x1fffffull) == 0x40000000ull; }
 int psmac_bus_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if ((far >> 32) == 1 || (far >> 32) == 0xffffffff) far &= 0xffffffff;
@@ -1477,6 +1482,7 @@ int psmac_bus_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         switch (size) { case 1: *p = value; break; case 2: *(volatile uint16_t *)p = value; break; case 4: *(volatile uint32_t *)p = value; break; default: *(volatile uint64_t *)p = value; break; }
         return 1;
     }
+    int pi_alias = in_pi_alias(far);
     { int valid; uint32_t phys = psmac_mmu_l2p((uint32_t)far, &valid);
       if (trace_left) { trace_left--; kprintf("[PSMAC:BUS] W%d %08x (phys %08x%s) <- %08x\n", size, (uint32_t)far, phys, valid ? "" : " INVALID", (uint32_t)value); }
       if (!valid) {           /* unmapped logical page: write ignored (would be a bus error) */
@@ -1551,6 +1557,16 @@ int psmac_bus_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         }
         return 1;
     }
+    if (pi_alias && far + (size > 8 ? 16 : size) <= ram_size) {
+        /* Mac RAM through a Pi window's alias (in_pi_alias): written there, not sent to the motherboard */
+        uint8_t *p = (uint8_t *)(KERNEL_ALIAS + ram_phys + far);
+        switch (size) {
+            case 1: *p = value; break; case 2: *(uint16_t *)p = value; break; case 4: *(uint32_t *)p = value; break;
+            case 8: *(uint64_t *)p = value; break; case 16: *(uint64_t *)p = value; *(uint64_t *)(p + 8) = value2; break;
+            default: return 0;
+        }
+        return 1;
+    }
     /* everything that is not local RAM/ROM goes to the motherboard, exactly like the PiStorm would */
     {
         switch (size) {
@@ -1578,6 +1594,7 @@ int psmac_bus_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
         switch (size) { case 1: *value = *p; break; case 2: *value = *(volatile uint16_t *)p; break; case 4: *value = *(volatile uint32_t *)p; break; default: *value = *(volatile uint64_t *)p; break; }
         return 1;
     }
+    int pi_alias = in_pi_alias(far);
     { int valid; uint32_t phys = psmac_mmu_l2p((uint32_t)far, &valid);
       if (trace_left) { trace_left--; kprintf("[PSMAC:BUS] R%d %08x (phys %08x%s)\n", size, (uint32_t)far, phys, valid ? "" : " INVALID"); }
       if (!valid) { *value = size > 4 ? 0xBAD0BAD0BAD0BAD0ull : 0xBAD0BAD0u; if (value2) *value2 = *value; return 1; }   /* 32 bits for a 68k long: a register loaded with it stays a 68k address (item 169) */
@@ -1585,6 +1602,17 @@ int psmac_bus_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
     {   extern int psmac_mmu_full;
         extern int psmac_mmu_ram_access(uint32_t pa, int size, uint64_t *v, uint64_t *v2, int write);
         if (unlikely(psmac_mmu_full) && psmac_mmu_ram_access((uint32_t)far, size, value, value2, 0)) return 1;
+    }
+    if (pi_alias && far + (size > 8 ? 16 : size) <= ram_size) {
+        /* Mac RAM through a Pi window's alias (in_pi_alias): read there, not from the motherboard */
+        const uint8_t *p = (const uint8_t *)(KERNEL_ALIAS + ram_phys + far);
+        switch (size) {
+            case 1: *value = *p; break; case 2: *value = *(const uint16_t *)p; break; case 4: *value = *(const uint32_t *)p; break;
+            case 8: *value = *(const uint64_t *)p; break;
+            case 16: *value = *(const uint64_t *)p; if (value2) *value2 = *(const uint64_t *)(p + 8); break;
+            default: return 0;
+        }
+        return 1;
     }
 
     {
