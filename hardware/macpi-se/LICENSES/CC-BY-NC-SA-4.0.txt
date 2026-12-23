@@ -1,0 +1,15 @@
+MacPi SE: the schematic (docs/schematic.pdf) and the board (gerbers/)
+Copyright 2026 Builder68
+
+Licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International licence (CC BY-NC-SA 4.0).
+
+In short: you may share and change these files, if you name Builder68 and link to the licence, say what you changed, do not
+use them commercially, and share your changes under the same licence. This summary does not replace the licence:
+
+  Full text:  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+  Overview:   https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+The circuit follows the PiStorm Rev B, by Claude Schwarz, Niklas Ekstrom and the PiStorm developers, under the MIT licence.
+What comes from the PiStorm stays under that licence, and its notice is in MIT.txt.
+
+The files come as they are, without warranty of any kind.
