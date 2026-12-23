@@ -4,7 +4,7 @@
 | File | What |
 |---|---|
 | `aurora68_pds.v` | the design (MIT, derived from the classic PiStorm's `rtl/pistorm.v`; its notice is kept in the file) |
-| `aurora68_pds.qsf` | Quartus pin assignments, written from the same table as the draft board's schematic (that board is not in this fork: `../README.md`) |
+| `aurora68_pds.qsf` | Quartus pin assignments, written from the same table as the draft board's schematic (that board is not in this fork; it is in farsonic's repository, release 0.23.1) |
 | `aurora68_pds.sdc` | the 200 MHz clock; every slot input is synchronised, so the inputs are false paths |
 | `tb/tb_card.v` | the testbench: a behavioural Macintosh SE (C16M, C8M, E, the 68000 still in its socket, the gate array's /DTACK, /VPA, /BERR and video hold-off, RAM, a VIA), the card's latches, and the Pi's register sequences from `psmac_gpio.c` |
 | `run_tests.sh` | runs the testbench, then four broken copies of the design that it must catch |
