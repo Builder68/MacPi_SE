@@ -82,6 +82,19 @@ and the reference 68000 passes the same checkers with /AS 30 ns and 60 ns (its l
   rose, against its 10 ns hold, and 14 ns after the strobes against a 68000's 30. `HOLD_TICKS = 6` (30 ns at
   200 MHz; 3 at 100 MHz) drives them 34 ns after the strobes and 29 ns after /DEV, and costs PI_TXN_IN_PROGRESS
   20 ns more at the end of each cycle.
+- **50 ns of hold, for the Plus (14 December 2026).** A testbench that puts the card on a Mac Plus built from the
+  Plus's own PALs (their fuse maps turned into Verilog) found 30 ns has no margin there. On the Plus, the IWM's /DEV
+  and the SCC's /CE are PAL decodes of /AS. With typical PALs (12-18 ns) the IWM's write data stays 11-17 ns after
+  /DEV rises (it wants 10). At the 25 ns data-sheet maximum of Apple's "A"-grade PALs it stays only 4 ns, and with
+  30 ns PALs the address goes before /SCCEN and /IWM rise. A real Plus works because its 68000 holds data 60-75 ns,
+  about twice its data sheet's 30. `HOLD_TICKS = 10` (50 ns at 200 MHz) passes at every PAL speed the Plus's own
+  logic runs with, even 30 ns. It ends before the C8M rising edge that S0 waits for, so RAM, ROM, SCC, IWM and SCSI
+  cycles keep their length. A VIA cycle ends on E rather than on C8M, so there the hold runs past the next rising
+  edge and the cycle gets one C8M clock (128 ns) longer; at 30 ns no cycle did. At 100 MHz use 4 ticks (40 ns),
+  enough for Apple's 25 ns PALs (14 ns of IWM hold), at the same cost. A fifth tick costs a C8M clock on about 60%
+  of cycles, and only helps with 30 ns PALs, which Apple did not use. The full Plus set (43 runs) and the SE set
+  pass as expected with these settings. `tb_card_bbu.v` now also counts the address's release in its address-hold
+  figure (it saw only changes while the address was still driven).
 - **The IWM.** The gate array's /IWM is a decode of $Dxxxxx and /AS with nothing registered, so /DEV follows /AS
   directly; the IWM latches A0-A3 when /DEV falls and takes write data when it rises. Through the card: one /DEV per
   access, never a glitch; A0-A3 set up 61 ns or more; the mode register read back from the status register; the

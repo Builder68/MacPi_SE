@@ -77,8 +77,12 @@ module aurora68_pds #(
     parameter STOCK_BITS = 6,           // stock-mode /RESET pulse: 2^6 ticks of 32.7 us = 2.1 ms
     parameter C8M_STAGES = 3,           // 3: C8M's edges seen after two flip-flops, as on the PiStorm; 2: one
                                         // stage less, for a PI_CLK of 100 MHz or below (tb/tb_card_bbu.v)
-    parameter HOLD_TICKS = 6            // PI_CLK ticks the address and write data stay driven after the strobes
-                                        // rise: 6 = 30 ns at 200 MHz, the 68000's hold (3 at 100 MHz)
+    parameter HOLD_TICKS = 10           // PI_CLK ticks the address and write data stay driven after the strobes
+                                        // rise: 10 = 50 ns at 200 MHz; at 100 MHz use 4 (40 ns: covers the Plus's
+                                        // 25 ns A-grade PALs; 5 costs a C8M clock on most cycles). A 68000 guarantees 30 ns;
+                                        // on a Mac Plus the IWM's /DEV and the SCC's /CE come from PALs that
+                                        // decode /AS, so they let go up to 30 ns after it, and both chips need
+                                        // address and data held past that (14 December 2026, Plus testbench)
   ) (
     // ---- the Pi (GPIO numbers as in emu68/src/pistorm/ps_protocol.h) ----
     output reg      PI_TXN_IN_PROGRESS, // GPIO0
@@ -508,8 +512,8 @@ module aurora68_pds #(
         txn_delay <= HOLD_TICKS;
         state <= S_S0;
       end
-      S_S0: begin                         // address and data held HOLD_TICKS past the strobes (30 ns, as a
-        if (txn_delay != 4'd0)            // 68000 holds them), then let go together with the Pi's wait: the
+      S_S0: begin                         // address and data held HOLD_TICKS past the strobes (50 ns: a
+        if (txn_delay != 4'd0)            // 68000's 30 and a Plus PAL's decode), then let go with the Pi's wait: the
           txn_delay <= txn_delay - 4'd1;  // Pi's next latch writes (transparent while its strobe is high) can
         if (txn_delay == 4'd1) begin      // then never reach the bus of the cycle that is ending
           PI_TXN_IN_PROGRESS <= 1'b0;     // (tb/tb_card_bbu.v: a fast Pi, and the IWM's write data hold)

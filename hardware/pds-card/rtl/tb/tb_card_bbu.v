@@ -60,7 +60,7 @@ module tb_bbu;
   parameter real REF_TAS = 30.0;          // reference 68000: /AS after C8M rises (MC68000-8: 60 max)
   parameter real VIA_TCDR = 395.0;
   parameter integer C8M_STAGES = 3;      // passed to the card
-  parameter integer HOLD_TICKS = 6;      // passed to the card: PI_CLK ticks of address and data hold after the strobes
+  parameter integer HOLD_TICKS = 10;     // passed to the card: PI_CLK ticks of address and data hold after the strobes
   parameter real TCO = 0.0;               // the CPLD's clock-to-output and the bus switch on /AS (EPM240-C5: about 5 ns)
   parameter integer DS_S4 = 0;            // informational: set by run_bbu_tests.sh for the S4 write-strobe variant
   parameter integer IWM_FCLK16 = 1;       // the IWM's FCLK: 1 = C16M (mode $17, SE), 0 = C8M (mode $1F, Plus)
@@ -372,6 +372,15 @@ module tb_bbu;
   always @(posedge uds_n or posedge lds_n) t_ds_r = $realtime;
   always @(a) if (chk && a !== 23'bz && !(^a === 1'bx) && $realtime - t_as_r < hold_a_min && $realtime > t_as_r && (card_drv_a || r_oe)) begin
     hold_a_min = $realtime - t_as_r;
+  end
+  // the address's release counts too (the line above sees only changes while it is still driven): the first change
+  // of any kind after the strobes rose, the release to the pull-ups included; HOLD_TICKS counts from the strobes
+  reg awatch = 0; realtime hold_arel_min = 1.0e9;
+  always @(posedge uds_n or posedge lds_n) if (card_drv_a || r_oe) awatch = 1;
+  always @(negedge as_n) awatch = 0;
+  always @(a) if (awatch) begin
+    awatch = 0;
+    if (chk && $realtime - t_ds_r < hold_arel_min) hold_arel_min = $realtime - t_ds_r;
   end
   reg prev_rw_w = 0; always @(negedge as_n) prev_rw_w = (rw === 1'b0);
   // write data still driven HOLD_NS after the strobes rose: the first event on D after them, a release included
@@ -716,6 +725,7 @@ module tb_bbu;
     $display("  RAS low min %0.1f ns, precharge min %0.1f ns, runts %0d", min_ras_low, min_ras_high, runts);
     $display("  hold after /AS rose: address %0.1f ns; after the strobes rose: write data %0.1f ns%0s; write data driven %0.1f ns after the strobes rose",
              hold_a_min, hold_d_min, MASTER ? "" : " (fast Pi)", hold_drv_min);
+    $display("  address let go or changed %0.1f ns after the strobes rose", hold_arel_min);
     $display("  read data valid before the latch closed: RAM %0.1f, ROM %0.1f, VIA %0.1f, SCC %0.1f, 5380 %0.1f ns",
              m_ram, m_rom, m_via, m_scc, m_dma);
 `ifndef NO_IWM
@@ -736,7 +746,7 @@ module tb_bbu;
       k = 0; for (j = 0; j < 10; j = j + 1) if (e_hist[j] != 0) k = k + 1;
       checks = checks + 1; if (k < 10) fail("coverage: VIA cycles began in fewer than ten E phases");
       checks = checks + 1; if (m_ram < 2.0 || m_rom < 2.0 || m_via < 2.0 || m_scc < 2.0 || m_dma < 2.0 || m_iwm < 2.0) fail("a read latch closed before its data was valid");
-      checks = checks + 1; if (hold_a_min < HOLD_NS || hold_d_min < HOLD_NS) fail("address or write data changed too soon after the cycle ended");
+      checks = checks + 1; if (hold_arel_min < HOLD_NS || hold_d_min < HOLD_NS) fail("address or write data changed too soon after the cycle ended");
     end
     $display("%0d checks, %0d failures", checks, errors);
     if (errors == 0) $display("PASS"); else $display("FAIL");

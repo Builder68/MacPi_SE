@@ -26,8 +26,8 @@ run() {   # $1 label, $2 iverilog -P options, $3 design file
 T="-Ptb_bbu.TCO=5.0"
 run "card, C8M 10 ns late, 200 MHz"                    "$T -Ptb_bbu.LAG=10.0" aurora68_pds.v
 run "card, C8M 30 ns late, 200 MHz"                    "$T -Ptb_bbu.LAG=30.0" aurora68_pds.v
-run "card, C8M 10 ns late, 100 MHz, HOLD_TICKS=3"     "$T -Ptb_bbu.LAG=10.0 -Ptb_bbu.PI_HALF=5.0 -Ptb_bbu.HOLD_TICKS=3" aurora68_pds.v
-run "card, C8M 30 ns late, 100 MHz, C8M_STAGES=2, HOLD_TICKS=3" "$T -Ptb_bbu.LAG=30.0 -Ptb_bbu.PI_HALF=5.0 -Ptb_bbu.C8M_STAGES=2 -Ptb_bbu.HOLD_TICKS=3" aurora68_pds.v
+run "card, C8M 10 ns late, 100 MHz, HOLD_TICKS=4"     "$T -Ptb_bbu.LAG=10.0 -Ptb_bbu.PI_HALF=5.0 -Ptb_bbu.HOLD_TICKS=4" aurora68_pds.v
+run "card, C8M 30 ns late, 100 MHz, C8M_STAGES=2, HOLD_TICKS=4" "$T -Ptb_bbu.LAG=30.0 -Ptb_bbu.PI_HALF=5.0 -Ptb_bbu.C8M_STAGES=2 -Ptb_bbu.HOLD_TICKS=4" aurora68_pds.v
 run "reference 68000, /AS 30 ns after C8M"             "-Ptb_bbu.MASTER=1" aurora68_pds.v
 run "reference 68000, /AS 60 ns after C8M (its limit)" "-Ptb_bbu.MASTER=1 -Ptb_bbu.REF_TAS=60.0" aurora68_pds.v
 mutant() {
