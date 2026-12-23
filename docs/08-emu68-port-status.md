@@ -9199,3 +9199,14 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      kernel's log names it, so a tester's log says which logic ran. The first file of 18 December, the same logic with
      Quartus's checksum as its usercode (`0017558D`), is named too. So is `00105D01`, the MacPi SE card's (23 December 2026).
    - Not run on an SE. The branch's author had not run it either.
+201. **A 512Ke with a SCSI chip added: `mac.board=512ke-scsi` (23 December 2026).** A 512Ke has no SCSI, so
+   `mac.board=512ke` answers the 5380 as an empty bus and ignores `mac.sescsi=`. An expansion board can put a 5380 where
+   the Plus has its own ($5FF000); the kernel already had everything to drive it, but no way to be told it is there.
+   - *What the new name does:* a 512Ke in all else (512 KB, its Gestalt, its keyboard and clock chip), but the SCSI bus is
+     looked at before the Mac starts, as on the SE and the Plus, `mac.sescsi=` and `mac.sescsiwait=` work, and the 250 ms
+     selection timeout applies. Pseudo-DMA polls DRQ as on the Plus. Setup and Recovery lists it. `512ke` is unchanged,
+     and an older kernel takes the new word for it.
+   - *Tested* in QEMU against a small stand-in for the logic board (512 KB of memory, a VIA, a 5380 with nothing
+     attached): `512ke-scsi` finds the bus free and uses the chip; `mac.sescsi=empty` keeps off it; an unterminated bus
+     (`mac.sefloat=1`) is answered as empty; `512ke`, also with `mac.sescsi=real`, makes no SCSI access at all.
+     `tools/diag_test.sh` passes. Not tested: a disk, MAME's 512Ke, real hardware.

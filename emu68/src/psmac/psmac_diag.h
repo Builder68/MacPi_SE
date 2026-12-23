@@ -11,8 +11,9 @@
 #include <stdint.h>
 
 /* the boards, as bits: the IIci is the testbed's default (no mac.board=) */
-enum { PDG_SE = 1, PDG_PLUS = 2, PDG_512KE = 4, PDG_512K = 8, PDG_128K = 16, PDG_SOLO = 32, PDG_IICI = 64 };
-#define PDG_PLUSFAM (PDG_PLUS | PDG_512KE | PDG_512K | PDG_128K)       /* the Plus's board layer: its keyboard, mouse, ADB */
+enum { PDG_SE = 1, PDG_PLUS = 2, PDG_512KE = 4, PDG_512K = 8, PDG_128K = 16, PDG_SOLO = 32, PDG_IICI = 64,
+       PDG_512KE_SCSI = 128, PDG_BOARDS = 8 };                         /* a 512Ke with a 5380 added */
+#define PDG_PLUSFAM (PDG_PLUS | PDG_512KE | PDG_512K | PDG_128K | PDG_512KE_SCSI)       /* the Plus's board layer: its keyboard, mouse, ADB */
 #define PDG_COMPACT (PDG_SE | PDG_PLUSFAM)                             /* a real logic board behind the classic PiStorm */
 #define PDG_ALL     (PDG_COMPACT | PDG_SOLO | PDG_IICI)
 

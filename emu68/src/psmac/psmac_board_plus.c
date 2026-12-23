@@ -56,6 +56,7 @@
 #include "psmac.h"
 
 int psmac_board_plus;                       /* mac.board=plus (implies psmac_board_se); also set for the original Macintosh */
+int psmac_board_orig_scsi;                  /* mac.board=512ke-scsi: a 512Ke with a 5380 added at the Plus's address */
 int psmac_board_orig;                       /* mac.board=128k, 512k, 512ke: 1, 2, 3 (psmac_board_se.c: no SCSI, its own RAM size, the old clock chip) */
 
 uint32_t psmac_wire_read(uint32_t addr, int size);

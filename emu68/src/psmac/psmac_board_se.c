@@ -35,6 +35,7 @@ int psmac_board_se;                         /* mac.board=se (also set by mac.boa
 extern int psmac_board_solo;
 /* mac.board=plus (psmac_board_plus.c): the Plus's differences, hooked in below where they apply */
 extern int psmac_board_plus;
+extern int psmac_board_orig_scsi;           /* psmac_board_plus.c: a 512Ke with a 5380 added (mac.board=512ke-scsi) */
 extern int psmac_board_orig;                /* psmac_board_plus.c: 0 the Plus, 1 the 128K, 2 the 512K, 3 the 512Ke (mac.board=128k/512k/512ke) */
 int psmac_plus_via_write(uint32_t reg, uint32_t *data); int psmac_plus_via_local(uint32_t reg, uint32_t *val);
 uint32_t psmac_plus_via_read(uint32_t reg, uint32_t r); void psmac_plus_tick(void); int psmac_plus_irq(void);
@@ -2825,7 +2826,7 @@ void psmac_se_start(void)
     static const char *const orig_name[] = { "Macintosh Plus", "Macintosh 128K", "Macintosh 512K", "Macintosh 512Ke" };
     kprintf("[PSMAC:SE] board layer up: %s memory %u KB, screen buffer at $%06x, VIA $EFE1FE, SCC $9FFFF8/$BFFFF9, %s, IWM $DFE1FF; RBV, ASC, VDAC answered here%s\n",
             psmac_board_plus ? orig_name[psmac_board_orig & 3] : "SE", se_ram_kb, psmac_se_fb_base(),
-            psmac_board_orig ? "no SCSI (the 5380 answered here as an empty bus)" : "SCSI $5FF000",
+            psmac_board_orig_scsi ? "SCSI $5FF000 (a 5380 added to the 512Ke)" : psmac_board_orig ? "no SCSI (the 5380 answered here as an empty bus)" : "SCSI $5FF000",
             psmac_board_plus ? "; ADB answered here (the Plus keyboard and mouse as its keyboard and mouse), overlay on VIA PA4, PB3-PB6 and PA7 never driven" : "");
     if (snd_off) kprintf("[PSMAC:SE] sound: mac.sesound=off, the ASC's samples are not played (the SE's speaker stays as the ROM leaves it)\n");
     else kprintf("[PSMAC:SE] sound: the ASC's samples go to the SE's speaker through its sound buffer at $%06x, 370 a frame, written in halves after the SE's own VBL "
@@ -2897,7 +2898,12 @@ void psmac_se_options(const char *args)
             psmac_board_se = 1; psmac_board_plus = 1;
             psmac_board_orig = tok[0] == '1' ? 1 : (tok[4] == 'e' || tok[4] == 'E') ? 3 : 2;
             se_ram_kb = tok[0] == '1' ? 128 : 512;
-            scsi_mode = 2;                          /* no 5380: answered here as an empty bus, the wire never touched there */
+            /* 512ke-scsi: an added board carries a 5380 where the Plus has its own, so the bus is
+               looked at as on the SE and the Plus (scsi_mode stays 0, auto; mac.sescsi= works) */
+            const char *w = "-scsi", *t = tok + 5;
+            if (psmac_board_orig == 3) while (*w && (*t | 0x20) == (*w | 0x20)) { w++; t++; }
+            psmac_board_orig_scsi = !*w && (*t == 0 || *t == ' ' || *t == '\t' || *t == '\r' || *t == '\n');
+            if (!psmac_board_orig_scsi) scsi_mode = 2;   /* no 5380: answered here as an empty bus, the wire never touched there */
         }
     }
     psmac_solo_options(args);
@@ -2918,7 +2924,7 @@ void psmac_se_options(const char *args)
         if (n >= 1 && n <= 21 && m >= 1 && m <= 21 && m != n) { se_fault_n = n; se_fault_m = m; }
         else if (n >= 1 && n <= 21) se_fault_or = 1u << n;
     }
-    if ((tok = find_token(args, "mac.sescsi=")) && !psmac_board_orig) { tok += 11; scsi_mode = tok[0] == 'r' ? 1 : tok[0] == 'e' ? 2 : 0; }
+    if ((tok = find_token(args, "mac.sescsi=")) && (!psmac_board_orig || psmac_board_orig_scsi)) { tok += 11; scsi_mode = tok[0] == 'r' ? 1 : tok[0] == 'e' ? 2 : 0; }
     if ((tok = find_token(args, "mac.screencheck="))) {
         tok += 16;
         if (tok[0] == 'o' && tok[1] == 'f') verify_on = 0;

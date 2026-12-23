@@ -41,8 +41,8 @@ const char *const pdg_group_name[PDG_GROUPS] = { "Machine", "Display", "Sound", 
 
 const struct pdg_opt pdg_opts[] = {
     /* ---- Machine ---- */
-    { "mac.board", PDG_G_MACHINE, 0, A, "se|plus|512ke|512k|128k|solo", 0,
-      "The logic board the Pi sits in: se, plus, 512ke, 512k or 128k; solo for a Pi on the bench with no Mac. Not given: the testbed's IIci." },
+    { "mac.board", PDG_G_MACHINE, 0, A, "se|plus|512ke|512ke-scsi|512k|128k|solo", 0,
+      "The logic board the Pi sits in: se, plus, 512ke, 512k or 128k; 512ke-scsi for a 512Ke with a SCSI chip added; solo for a Pi on the bench with no Mac. Not given: the testbed's IIci." },
     { "mac.ram", PDG_G_MACHINE, 0, A, "#", "128", "The Macintosh's memory in MB (the Pi's own; default up to 128)." },
     { "mac.seram", PDG_G_MACHINE, 0, PDG_SE | PDG_PLUS, "1|2|2.5|4", 0,
       "The compact Mac's own memory in MB, where its screen and sound buffers are (at its top). Default: what the board has, else 4." },
@@ -116,7 +116,7 @@ const struct pdg_opt pdg_opts[] = {
     { "mac.usbdisk", PDG_G_STORAGE, 0, A, "on|all|off", 0, "USB flash drives: on, the HFS ones appear on the desktop; all, every stick; off, none." },
     { "mac.usbview", PDG_G_STORAGE, 0, A, "off|on", 0, "off: a FAT32 or exFAT stick offers only the disk images in its root, not its files." },
     { "mac.exchange", PDG_G_STORAGE, 0, A, "*", "Mac Exchange", "The card's folder shown as a locked disk (Mac Exchange by default); off for none." },
-    { "mac.sescsi", PDG_G_STORAGE, 0, PDG_SE, "auto|real|empty", 0,
+    { "mac.sescsi", PDG_G_STORAGE, 0, PDG_SE | PDG_512KE_SCSI, "auto|real|empty", 0,
       "The SE's SCSI bus: auto looks before the Mac starts; real always the SE's chip; empty answers as a bus with nothing on it." },
     { "mac.sccirq", PDG_G_DEBUG, 0, PDG_SE, "on|off|aux", 0, "off: the SE's SCC interrupt (the IIci's level 4) kept from the 68k, a diagnostic (Mac OS stops at Welcome with it). aux: does nothing any more; the storm guard (mac.irqguard) quiets an SCC nobody serves." },
     { "mac.watchpc", PDG_G_DEBUG, PDG_F_ONCE, A, "%", 0, "The emulated writes (to pages the 68k cannot write directly) made by the translated blocks that start at these hex PCs (up to four, comma-separated), the first 48." },
@@ -125,7 +125,7 @@ const struct pdg_opt pdg_opts[] = {
     { "mac.irqguard", PDG_G_DEBUG, 0, PDG_SE, "on|off", "on", "on: while A/UX's own MMU tables are in use, an interrupt taken 20,000 times in a row with no access to its chip (the RBV, the SCC) is kept from the 68k until the next access; A/UX Startup's shell clears none." },
     { "mac.slotstorm", PDG_G_DEBUG, 0, PDG_SE, "1", 0, "Testbed: the slot interrupt held up from A/UX's switch of tables until the next access to the RBV, as on the owner's SE." },
     { "mac.auxnettrace", PDG_G_DEBUG, 0, PDG_COMPACT | PDG_SOLO, "#", "200", "The first N accesses to the A/UX network card's DP8390 registers in the log, by name (mac.auxnet)." },
-    { "mac.sescsiwait", PDG_G_STORAGE, 0, PDG_SE, "#", "250", "The SE's SCSI selection timeout in milliseconds, 1 to 1000 (default 250)." },
+    { "mac.sescsiwait", PDG_G_STORAGE, 0, PDG_SE | PDG_512KE_SCSI, "#", "250", "The SE's SCSI selection timeout in milliseconds, 1 to 1000 (default 250)." },
     { "scsi.cd", PDG_G_STORAGE, 0, PDG_COMPACT | PDG_SOLO, "*", "AUX30.iso:3",
       "A virtual SCSI CD-ROM drive (an AppleCD 300) at SCSI ID 3, or the ID after the colon, holding a CD image file in the card's root (.iso, .cdr, .toast; empty: no CD)." },
     { "scsi.disk", PDG_G_STORAGE, 0, PDG_COMPACT | PDG_SOLO, "*", "AUX.hda:4",
@@ -208,7 +208,7 @@ const struct pdg_opt pdg_opts[] = {
     { "mac.logsave", PDG_G_DEBUG, PDG_F_ONCE, A, "#", "10", "Seconds between saves of the kernel's log into aurora68.log on the card (0: never; the SE board's default 30, others' 0)." },
     { "mac.synclog", PDG_G_DEBUG, PDG_F_ONCE, A, "1", 0, "1: every log character sent to the serial line before going on (slower, but nothing is lost if the Pi stops)." },
     { "mac.vframelog", PDG_G_DEBUG, PDG_F_ONCE, A, "1|0", 0, "1: the video decoder card logs every picture it decodes." },
-    { "mac.scsitrace", PDG_G_DEBUG, PDG_F_ONCE, PDG_SE | PDG_PLUS | PDG_IICI, "#", "200", "The first N accesses to the SCSI chip in the log." },
+    { "mac.scsitrace", PDG_G_DEBUG, PDG_F_ONCE, PDG_SE | PDG_PLUS | PDG_512KE_SCSI | PDG_IICI, "#", "200", "The first N accesses to the SCSI chip in the log." },
     { "mac.inputtrace", PDG_G_DEBUG, PDG_F_ONCE, A, "#", "200", "The first N keyboard and mouse events in the log: their source (USB, Bluetooth device, remote), the buttons and keys, what .PiInput posted (MBState, the modifiers) and the Mac's KeyMap modifier keys after each; the heartbeat's [INPUT] line meanwhile." },
     { "usb.trace", PDG_G_DEBUG, PDG_F_ONCE, A, "1|2", 0, "1: every failed USB transfer in full (the channel's bits per split, its registers); 2: also the keyboard's toggle set again every 10 s, a test." },
     { "mac.solotrace", PDG_G_DEBUG, PDG_F_ONCE, PDG_SOLO, "#", "200", "The solo board's first N SCSI and ADB commands in the log." },
@@ -257,14 +257,14 @@ const struct pdg_opt *pdg_find(const char *key)
 int pdg_board(const char *v)
 {
     if (!v || !v[0]) return PDG_IICI;
-    static const char *const w[] = { "se", "plus", "512ke", "512k", "128k", "solo" };
-    for (int i = 0; i < 6; i++) if (ieq(v, w[i])) return 1 << i;
+    static const char *const w[] = { "se", "plus", "512ke", "512k", "128k", "solo", "iici", "512ke-scsi" };
+    for (int i = 0; i < PDG_BOARDS; i++) if (ieq(v, w[i])) return 1 << i;
     return PDG_IICI;
 }
 const char *pdg_board_word(int bit)
 {
-    static const char *const w[] = { "se", "plus", "512ke", "512k", "128k", "solo", "iici" };
-    for (int i = 0; i < 7; i++) if (bit == 1 << i) return w[i];
+    static const char *const w[] = { "se", "plus", "512ke", "512k", "128k", "solo", "iici", "512ke-scsi" };
+    for (int i = 0; i < PDG_BOARDS; i++) if (bit == 1 << i) return w[i];
     return "iici";
 }
 int pdg_uses(const struct pdg_opt *o, int board) { return o && (o->boards & board) != 0; }

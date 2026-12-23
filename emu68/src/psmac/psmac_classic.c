@@ -305,7 +305,7 @@ static int compact_board(const char *args, uint32_t n)
         return 0;
     }
     uint32_t l = text_length(v);
-    return same_text(v, l, "se") || same_text(v, l, "plus") || same_text(v, l, "512ke") || same_text(v, l, "512k") ||
+    return same_text(v, l, "se") || same_text(v, l, "plus") || same_text(v, l, "512ke") || same_text(v, l, "512ke-scsi") || same_text(v, l, "512k") ||
            same_text(v, l, "128k");
 }
 

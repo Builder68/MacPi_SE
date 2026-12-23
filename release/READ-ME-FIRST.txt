@@ -374,6 +374,7 @@ project's testbed (MAME's Plus, 512Ke and 128K/512K logic boards with the Pi's b
 been run on a real machine. Set the card up as for the SE, with one difference in cmdline.txt:
   Macintosh Plus     mac.board=plus      SCSI as on the SE: its disk or a BlueSCSI
   Macintosh 512Ke    mac.board=512ke     no SCSI: the System from a disk image in the card's root
+  512Ke with SCSI    mac.board=512ke-scsi  only with a board that adds a 5380 SCSI chip
   Macintosh 512K     mac.board=512k      no SCSI, and the 20-byte clock chip (below)
   Macintosh 128K     mac.board=128k      the same as the 512K
   - The 68000 on these logic boards is usually soldered in. The PiStorm needs a 64-pin socket in

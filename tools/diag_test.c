@@ -78,12 +78,12 @@ int main(void)
     /* ---- boards ---- */
     ok(pdg_board("se") == PDG_SE && pdg_board("512KE") == PDG_512KE && pdg_board("") == PDG_IICI && pdg_board(0) == PDG_IICI && pdg_board("amiga") == PDG_IICI, "mac.board's values");
     ok(!strcmp(pdg_board_word(PDG_128K), "128k"), "board words");
-    static const char *const bnames[] = { "se", "plus", "512ke", "512k", "128k", "solo", "iici" };
+    static const char *const bnames[] = { "se", "plus", "512ke", "512k", "128k", "solo", "iici", "512ke-scsi" };
     printf("options per board (on the Options tab, the WiFi tab's three left out; one-shot debug options):\n");
-    for (int b = 0; b < 7; b++) {
+    for (int b = 0; b < PDG_BOARDS; b++) {
         int n = 0, g[PDG_GROUPS] = { 0 }, once = 0;
         for (unsigned i = 0; i < pdg_nopts; i++) if (pdg_uses(&pdg_opts[i], 1 << b) && !(pdg_opts[i].flags & PDG_F_WIFITAB)) { n++; g[pdg_opts[i].group]++; if (pdg_opts[i].flags & PDG_F_ONCE) once++; }
-        printf("  %-6s %2d:", bnames[b], n);
+        printf("  %-10s %2d:", bnames[b], n);
         for (int k = 0; k < PDG_GROUPS; k++) printf(" %s %d", pdg_group_name[k], g[k]);
         printf("; one-shot %d\n", once);
     }
@@ -93,6 +93,12 @@ int main(void)
     ok(board_has("mac.adb", PDG_SE) && !board_has("mac.adb", PDG_PLUS) && !board_has("mac.adb", PDG_SOLO) && board_has("mac.adbtrace", PDG_SE), "the SE's virtual ADB devices");
     ok(board_has("mac.sescsi", PDG_SE) && !board_has("mac.sescsi", PDG_PLUS) && board_has("mac.scsitrace", PDG_SE) && !board_has("mac.scsitrace", PDG_512K), "the SE's SCSI; no SCSI trace on the 512K");
     ok(board_has("mac.solotrace", PDG_SOLO) && !board_has("mac.solotrace", PDG_SE) && board_has("mac.logsave", PDG_SOLO), "the solo board's trace and log save");
+
+    ok(pdg_board("512ke-scsi") == PDG_512KE_SCSI && pdg_board("512KE-SCSI") == PDG_512KE_SCSI && pdg_board("512ke") == PDG_512KE && pdg_board("512ke-") == PDG_IICI, "a 512Ke with SCSI, in any case");
+    ok(!strcmp(pdg_board_word(PDG_512KE_SCSI), "512ke-scsi") && pdg_value_ok(pdg_find("mac.board"), "512ke-scsi", why, sizeof why), "mac.board takes 512ke-scsi");
+    ok(board_has("mac.sescsi", PDG_512KE_SCSI) && board_has("mac.sescsiwait", PDG_512KE_SCSI) && board_has("mac.scsitrace", PDG_512KE_SCSI), "its SCSI options");
+    ok(!board_has("mac.sescsi", PDG_512KE) && !board_has("mac.scsitrace", PDG_512KE) && !board_has("mac.seram", PDG_512KE_SCSI), "none on a plain 512Ke; no memory size on either");
+    { int d = 0; for (unsigned i = 0; i < pdg_nopts; i++) d += pdg_uses(&pdg_opts[i], PDG_512KE) && !pdg_uses(&pdg_opts[i], PDG_512KE_SCSI); ok(!d, "every option of a plain 512Ke"); }
 
     /* ---- the one-shot debug start ---- */
     ok(!pdg_once_check("mac.logsave=10 mac.synclog=1 mac.buscheck=1", L("mac.logsave=10 mac.synclog=1 mac.buscheck=1"), why, sizeof why), "a one-shot line");

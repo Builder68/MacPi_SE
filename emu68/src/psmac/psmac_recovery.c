@@ -1313,7 +1313,7 @@ static void j_defs(struct sb *b)
         const struct pdg_opt *o = &pdg_opts[i];
         bput(b, i ? ",\n  " : "\n  "); bput(b, "{\"key\": "); bjson(b, o->key);
         bprintf(b, ", \"group\": %u, \"boards\": \"", o->group);
-        for (int k = 0, first = 1; k < 7; k++) if (o->boards & (1 << k)) { bput(b, first ? "" : " "); bput(b, pdg_board_word(1 << k)); first = 0; }
+        for (int k = 0, first = 1; k < PDG_BOARDS; k++) if (o->boards & (1 << k)) { bput(b, first ? "" : " "); bput(b, pdg_board_word(1 << k)); first = 0; }
         bprintf(b, "\", \"menu\": %s, \"secret\": %s, \"wifitab\": %s, \"once\": %s, \"values\": ", pdg_choices(o) ? "true" : "false",
                 o->flags & PDG_F_SECRET ? "true" : "false", o->flags & PDG_F_WIFITAB ? "true" : "false", o->flags & PDG_F_ONCE ? "true" : "false");
         bjson(b, o->values); bput(b, ", \"example\": "); bjson(b, o->example ? o->example : ""); bput(b, ", \"text\": "); bjson(b, o->text); bput(b, "}");
@@ -1734,16 +1734,18 @@ uint32_t psmac_se_ram_bytes(void);
 void psmac_console_page(const char (*lines)[65], int n);
 int psmac_card_once_take(char *buf, uint32_t max, int take), psmac_card_once_rearm(void);
 int psmac_card_early(void);
-extern int psmac_board_orig;
+extern int psmac_board_orig, psmac_board_orig_scsi;
 
 static const char *board_model(void)
 {
     static const char *const o[] = { "plus", "128k", "512k", "512ke" };
+    if (psmac_board_orig_scsi) return "512ke-scsi";
     return psmac_board_solo ? "solo" : psmac_board_plus ? o[psmac_board_orig & 3] : psmac_board_se ? "se" : "iici";
 }
 static const char *board_title(void)
 {
     static const char *const o[] = { "Macintosh Plus", "Macintosh 128K", "Macintosh 512K", "Macintosh 512Ke" };
+    if (psmac_board_orig_scsi) return "Macintosh 512Ke with a SCSI chip added";
     return psmac_board_solo ? "the solo board (no Mac: the bench)" : psmac_board_plus ? o[psmac_board_orig & 3] : psmac_board_se ? "Macintosh SE" : "the testbed's Macintosh IIci";
 }
 static const char *verdict_word(int v) { static const char *const w[] = { "SKIP", "CLEAN", "INFO", "STRAY", "UNSURE", "FAIL" }; return v >= 0 && v < 6 ? w[v] : "?"; }
