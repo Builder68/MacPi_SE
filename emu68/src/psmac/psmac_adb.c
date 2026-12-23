@@ -34,6 +34,8 @@ uint32_t psmac_wire_read(uint32_t addr, int size);
 void psmac_wire_write(uint32_t addr, int size, uint32_t data, int posted);
 void psmac_se_plus_lock(void);              /* psmac_board_se.c: the level lock ... */
 void psmac_se_plus_unlock(void);            /* ... and its release, with the interrupt level brought up to date */
+void psmac_solo_adb_lock(void);             /* psmac_board_solo.c: the solo board's chip lock, for the events below */
+void psmac_solo_adb_unlock(void);
 void psmac_se_via_guest(uint8_t *orb, uint8_t *ddrb, uint8_t *ier);
 int psmac_se_floppy_busy(void);
 
@@ -89,6 +91,7 @@ static int32_t ms_speed = 50, ms_fx, ms_fy;
 static struct { uint32_t keys, reports, dropped, nohost, abs, srqs, autopolls, subst, real, collisions, kick_lost, kick_cancel, listens, held;
                 uint32_t preempt, real_srq, take_us_max, xfer_us_max, real_events; } ct;   /* the last four: what the real SE's transceiver and host do (docs/23 section 23) */
 static uint32_t lcg = 0x2545f491u;
+static uint8_t kdown[16];                   /* the key codes the host has been told are down (the solo board's hand-over) */
 
 static int kb_has_data(void) { return kb.qh != kb.qt; }
 static int ms_has_data(void) { return ms.dx || ms.dy || ms.button != ms.reported; }
@@ -99,6 +102,8 @@ static void key_put(uint8_t code, int up)
     int nq = (kb.qh + 1) % KEYQ;
     if (nq == kb.qt) { ct.dropped++; return; }
     kb.q[kb.qh] = (uint8_t)((up ? 0x80 : 0) | code); kb.qh = nq;
+    code &= 0x7f;
+    if (up) kdown[code >> 3] &= (uint8_t)~(1u << (code & 7)); else kdown[code >> 3] |= (uint8_t)(1u << (code & 7));
 }
 /* the modifier keys as they should be down now: the keyboards', and the mouse buttons' */
 static void mods_sync(void)
@@ -135,6 +140,7 @@ static void devices_reset(void)             /* SendReset, or the 68k's RESET: ev
 {
     kb.d.addr = 2; kb.d.handler = 2; kb.d.srq_en = 1; kb.d.collided = 0;
     kb.qh = kb.qt = 0; kb.mods = 0; kb.leds = 7;
+    for (int i = 0; i < 16; i++) kdown[i] = 0;
     ms.d.addr = 3; ms.d.handler = 1; ms.d.srq_en = 1; ms.d.collided = 0;
     ms.dx = ms.dy = 0; ms.reported = ms.button;
 }
@@ -255,7 +261,9 @@ static int isolated(void) { return mx.phase == PH_KICK || mx.phase == PH_VXFER; 
 int psmac_adb_on(void) { return mx.on; }
 int psmac_adb_irq(void) { return mx.on && mx.vflag && (mx.ier & 4); }
 extern int psmac_ppc_active(void); extern void psmac_ppc_input(uint32_t type, int32_t a, int32_t b, int32_t c);   /* AuroraPPC: the Power Macintosh's ADB keyboard and mouse (psmac_ppc_input.cpp) */
-int psmac_adb_takes_input(void) { return mx.on || psmac_ppc_active(); }
+static int solo_on;                         /* the solo board's own bus has the two devices (below, "The solo board") */
+extern int psmac_input_attached(void);      /* alice_psmac.c: .PiInput has the input ring */
+int psmac_adb_takes_input(void) { return mx.on || psmac_ppc_active() || (solo_on && !psmac_input_attached()); }
 int psmac_adb_found(void) { return mx.on && kb.d.seen && ms.d.seen; }   /* the host has found both (the testbed's script waits for it) */
 
 static void listen_finish(void)
@@ -539,8 +547,8 @@ void psmac_adb_service(void)
 void psmac_adb_input(uint32_t type, int32_t a, int32_t b, int32_t c)
 {
     if (psmac_ppc_active()) { psmac_ppc_input(type, a, b, c); return; }
-    if (!mx.on) return;
-    psmac_se_plus_lock();
+    if (!mx.on && !solo_on) return;
+    if (solo_on) psmac_solo_adb_lock(); else psmac_se_plus_lock();
     switch (type) {
     case ALICE_IN_KEY:
         if (b == 2) break;                  /* the Pi side's key repeat: an ADB host repeats keys itself */
@@ -568,7 +576,192 @@ void psmac_adb_input(uint32_t type, int32_t a, int32_t b, int32_t c)
     default: break;
     }
     buttons_settle();
-    psmac_se_plus_unlock();
+    if (solo_on) psmac_solo_adb_unlock(); else psmac_se_plus_unlock();
+}
+
+/* ---- the solo board ------------------------------------------------------------------------------------------
+   15 December 2026. The solo board's ADB transceiver (psmac_board_solo.c) had no devices: every Talk timed out, so
+   the Pi's keyboards and mice reached the Mac only through .PiInput, which the IIci ROM opens once the System file
+   is open. Before that (the ROM's startup, the 24/32-bit alert, a System's first dialogs) nothing could be typed or
+   clicked, which no real Macintosh was like. So the two devices of this file sit on the solo board's bus from the
+   start, alone there and answered whole by the solo transceiver (no real bus to share), and take the Pi's keyboards
+   and mice until .PiInput opens. From then on .PiInput has them as before, and the devices stay on the bus with
+   nothing to say; the 68k's next RESET gives them the input back. mac.adb=off leaves them out. Everything below runs
+   with the solo board's lock held (psmac_board_solo.c). */
+static int solo_handed;                     /* .PiInput had the input at the last look */
+static int solo_replayed;                   /* the keys held were given to the keyboard when the host found it */
+static uint32_t solo_handovers, solo_events;
+extern void psmac_input_held(uint8_t report[8]);    /* alice_psmac.c: the keys held now, as a HID boot report */
+
+/* The host has found the keyboard: the keys held since before it looked go down now (a Shift held from power-on for
+   "Extensions off", the startup combinations), as a keyboard that was pressed at that moment */
+static void solo_replay_held(void)
+{
+    uint8_t r[8];
+    if (solo_replayed || psmac_input_attached()) {
+        return;
+    }
+    solo_replayed = 1;
+    psmac_input_held(r);
+    kb.hid_mods = r[0];
+    mods_sync();
+    for (int i = 2; i < 8; i++) {
+        if (r[i] && r[i] < sizeof hid_to_adb && hid_to_adb[r[i]] != 0xff && hid_to_adb[r[i]] != 0x39) {
+            key_put(hid_to_adb[r[i]], 0);
+        }
+    }
+    if (r[0] || r[2]) {
+        kprintf("[PSMAC:ADB] keys held before the host found the keyboard: modifiers %02x, first key %02x, given to it now\n",
+                r[0], r[2]);
+    }
+}
+int psmac_adb_solo_on(void) { return solo_on; }
+/* a Talk: the device's bytes, 0 if nobody is at addr or it has nothing to say */
+int psmac_adb_solo_talk(int addr, int reg, uint8_t *b)
+{
+    struct vdev *d = solo_on ? dev_at(addr) : 0;
+    if (!d) {
+        return 0;
+    }
+    dev_found(d, 0);
+    if (d == &kb.d) {
+        solo_replay_held();
+    }
+    return dev_talk(addr, reg, b);
+}
+int psmac_adb_solo_has(int addr) { return solo_on && dev_at(addr) != 0; }
+/* the other device has data: the service request the host sees at a Talk's second byte */
+int psmac_adb_solo_srq(int addr) { return solo_on && srq_wanted(addr); }
+void psmac_adb_solo_listen(int addr, int reg, const uint8_t *b, int n)
+{
+    if (solo_on) {
+        dev_listen(addr, reg, b, n);
+    }
+}
+/* SendReset: every device to its defaults; the modifier keys held go down again, as the keyboard's own state */
+void psmac_adb_solo_reset(void)
+{
+    if (!solo_on) {
+        return;
+    }
+    devices_reset();
+    if (!psmac_input_attached()) {
+        mods_sync();
+    }
+}
+void psmac_adb_solo_flush(int addr)
+{
+    if (solo_on && addr == kb.d.addr) {
+        kb.qh = kb.qt;
+    }
+}
+/* the address of a device the host has found that has something to say, or -1 */
+int psmac_adb_solo_pending(void)
+{
+    if (!solo_on) {
+        return -1;
+    }
+    if (dev_pending(&kb.d)) {
+        return kb.d.addr;
+    }
+    if (dev_pending(&ms.d)) {
+        return ms.d.addr;
+    }
+    return -1;
+}
+void psmac_adb_solo_event(void) { solo_events++; }
+/* The keys this keyboard told the host are down and that are no longer held go up; a modifier only goes up, never
+   down (tail: the modifiers it may still have down). Returns how many keys went up. */
+static uint8_t solo_tail_mods;
+static int solo_let_go(void)
+{
+    uint8_t r[8], held[16] = { 0 };
+    int n = 0;
+    psmac_input_held(r);
+    for (int i = 2; i < 8; i++) {
+        if (r[i] && r[i] < sizeof hid_to_adb && hid_to_adb[r[i]] != 0xff) {
+            held[hid_to_adb[r[i]] >> 3] |= (uint8_t)(1u << (hid_to_adb[r[i]] & 7));
+        }
+    }
+    for (int c = 0; c < 128; c++) {
+        if ((kdown[c >> 3] & (1u << (c & 7))) && !(held[c >> 3] & (1u << (c & 7))) && c != 0x39 && c != 0x36 &&
+            c != 0x37 && c != 0x38 && c != 0x3a && c < 0x7b) {
+            key_put((uint8_t)c, 1);
+            n++;
+        }
+    }
+    solo_tail_mods &= r[0];
+    if (kb.hid_mods != solo_tail_mods) {
+        uint8_t was = kb.hid_mods;
+        kb.hid_mods = solo_tail_mods;
+        mods_sync();
+        if (solo_handed) {
+            kprintf("[PSMAC:ADB] after the hand-over: modifiers %02x let go, %02x still held; the keyboard's queue %d\n", was,
+                    kb.hid_mods, (kb.qh - kb.qt + KEYQ) % KEYQ);
+        }
+    }
+    return n;
+}
+/* The service core, every turn: .PiInput opening takes the input over. What the host was told is down and is no
+   longer held goes up at once (keys, modifiers, the button). A key still held stays down here until it is let go,
+   and then goes up from this keyboard too: .PiInput is given the keys held (alice_psmac.c, in_attach_poll), finds
+   their KeyMap bits already set and so does not own them, and would leave them down for good (seen in the testbed
+   with Shift held from power-on across the hand-over; releasing it at the hand-over instead took the bit out under a
+   finger still on the key). Its going (the 68k's RESET, A/UX's tables) gives the input back. */
+void psmac_adb_solo_poll(void)
+{
+    if (!solo_on) {
+        return;
+    }
+    int att = psmac_input_attached();
+    if (att && !solo_handed) {
+        solo_tail_mods = kb.hid_mods;
+        ms.buttons = 0;
+        buttons_settle();
+        int n = solo_let_go();
+        solo_handovers++;
+        kprintf("[PSMAC:ADB] .PiInput is open: the Pi's keyboards and mice go to it now; the virtual ADB keyboard and mouse "
+                "let go of %d key(s), follow the release of the keys still held, and stay on the solo board's bus\n", n);
+    } else if (att) {
+        int any = solo_tail_mods != 0;
+        for (int i = 0; i < 16 && !any; i++) {
+            any = (kdown[i] & (i == 7 ? 0xfd : 0xff)) != 0;   // Caps Lock stays down while locked: not a key to follow
+        }
+        if (any) {
+            solo_let_go();
+        }
+    } else if (solo_handed) {
+        solo_replayed = 0;
+        kprintf("[PSMAC:ADB] .PiInput is gone: the Pi's keyboards and mice go to the virtual ADB keyboard and mouse again\n");
+    }
+    solo_handed = att;
+}
+/* the 68k's RESET (psmac_solo_reset): the devices wait to be found again, as at power-on */
+void psmac_adb_solo_restart(void)
+{
+    if (!solo_on) {
+        return;
+    }
+    kb.d.seen = ms.d.seen = 0;
+    kb.hid_mods = 0;
+    kb.caps = 0;
+    ms.buttons = 0;
+    ms.button = 0;
+    ms.btn_mods = 0;
+    ms_fx = ms_fy = 0;
+    solo_replayed = 0;
+    devices_reset();
+}
+static void solo_start(void)
+{
+    if (solo_on) {
+        return;
+    }
+    devices_reset();
+    solo_on = 1;
+    kprintf("[PSMAC:ADB] the solo board's ADB: a virtual keyboard (address 2, handler 2) and mouse (address 3, handler 1) "
+            "take the Pi's keyboards and mice from the ROM's start until .PiInput opens (mac.adb=off: none; the mouse at "
+            "%d%% of its counts: mac.adbspeed)\n", (int)ms_speed);
 }
 
 /* ---- coming and going ------------------------------------------------------------------------ */
@@ -618,9 +811,18 @@ void psmac_adb_options(const char *args)
         else if ((o[0] | 32) == 'n' || (o[0] | 32) == 'o' || o[0] == '0') rb_mod = 0;
     }
     if (adb_mode == 1) appear("mac.adb=virtual", 0);
+    if (psmac_board_solo && adb_mode != 2) solo_start();     /* psmac_solo_options has run (psmac_board_se.c) */
 }
 void psmac_adb_report(void)
 {
+    if (solo_on) {
+        kprintf("[PSMAC:ADB] solo: keyboard at %d%s, mouse at %d%s | %s | delivered %u keys, %u mouse reports; dropped %u, "
+                "%u before the host found the devices | %u idle events, %u hand-overs to .PiInput%s\n",
+                kb.d.addr, kb.d.seen ? "" : " (not found yet)", ms.d.addr, ms.d.seen ? "" : " (not found yet)",
+                solo_handed ? ".PiInput has the input" : "the input is the devices'", ct.keys, ct.reports, ct.dropped,
+                ct.nohost, solo_events, solo_handovers, kb_has_data() || ms_has_data() ? ", data waiting" : "");
+        return;
+    }
     if (!mx.on) return;
     kprintf("[PSMAC:ADB] virtual keyboard at %d%s, mouse at %d%s | delivered %u keys, %u mouse reports; dropped %u, %u more before the host found the devices | "
             "%u service requests, %u autopolls, %u of the host's own Talks answered; real devices answered %u, %u collisions, and sent %u events of their own | "

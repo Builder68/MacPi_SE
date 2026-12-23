@@ -12,7 +12,8 @@
  *   RTC     the clock / parameter RAM chip on port B bits 0-2 (MAME's macrtc.cpp is the model),
  *           256 bytes of PRAM seeded from what the testbed's IIci left behind, the seconds counter
  *   ADB     the transceiver state machine on port B bits 3-5 and the shift register (MAME's
- *           macadb.cpp): no devices yet, so every Talk times out the way an empty bus does
+ *           macadb.cpp), with psmac_adb.c's virtual keyboard and mouse on it since 15 December 2026: the
+ *           Pi's keyboards and mice from the ROM's start until .PiInput opens (docs/08 item 197)
  *   SCC     a Z8530 register file and a transmitter at the SE's 3.672 MHz clock; no ports
  *   IWM     a floppy controller with no drive: every sense line reads "nothing here"
  *   SCSI    an NCR 5380 as the initiator sees it, with the pseudo-DMA windows, and a direct-access
@@ -190,46 +191,133 @@ static struct {
     uint32_t vbls, irqs;
 } via;
 
-/* ---- the ADB transceiver, as the ROM sees it through the VIA (macadb.cpp's model) ---- */
+/* ---- the ADB transceiver, as the ROM sees it through the VIA (macadb.cpp's model) ----
+   Since 15 December 2026 with devices: psmac_adb.c's virtual keyboard (2) and mouse (3), fed from the Pi's keyboards
+   and mice until .PiInput opens. The IIci ROM's side of the protocol is docs/08 item 151: a command in state 0, its
+   data in states 1 and 2 (the line low at a byte: nobody answered, or at the second byte another device asks for
+   service; low at the end), and in the idle state, after the ROM's poll (Talk register 0, then state 3 at once), the
+   transceiver's own event: one byte clocked in with the line low, which the ROM throws away before it reads states 1
+   and 2: the polled device's answer if it was that device that had data, else a time-out with a service request,
+   after which the ROM asks around. A Talk's bytes are taken from the device at the first data state, not at the
+   command: the ROM's poll goes idle without reading them. */
 enum { ADB_NEW_COMMAND = 0, ADB_XFER_EVEN = 1, ADB_XFER_ODD = 2, ADB_IDLE = 3 };
+enum { ADB_EV_NONE = 0, ADB_EV_AUTOPOLL, ADB_EV_SRQ };
 static struct {
     int state, irq;                         /* irq: the transceiver's interrupt line, 1 = asserted (PB3 reads 0) */
     int direction;                          /* 1 = the Mac is shifting out, 0 = a device would shift in */
     int datasize; uint8_t buffer[8]; int waiting_cmd, last_talk;
     int pending; uint64_t due; uint8_t send;
     uint32_t cmds, talks;
+    uint8_t last_cmd;                       /* the ROM's last command: the autopoll repeats it */
+    int talk_due;                           /* a Talk whose bytes are taken from the device at the first data state */
+    int nx;                                 /* data states since the command */
+    int srq;                                /* another device has data: the line low at the second byte */
+    int listening, laddr, lreg, ln; uint8_t lbuf[4];    /* a Listen's bytes, as the ROM writes them before each state */
+    int event;                              /* ADB_EV_*: raised in the idle state, not yet answered */
+    uint64_t idle_since, event_at, retry_at;
+    uint32_t events, taken_back, answered, listens;
 } adb;
 
+int psmac_adb_solo_on(void), psmac_adb_solo_talk(int addr, int reg, uint8_t *b), psmac_adb_solo_has(int addr);
+int psmac_adb_solo_srq(int addr), psmac_adb_solo_pending(void);
+void psmac_adb_solo_listen(int addr, int reg, const uint8_t *b, int n), psmac_adb_solo_reset(void);
+void psmac_adb_solo_flush(int addr), psmac_adb_solo_event(void), psmac_adb_solo_poll(void), psmac_adb_solo_restart(void);
+void psmac_adb_report(void);
+void psmac_solo_adb_lock(void) { lock(); }  /* psmac_adb.c: the Pi's keyboard and mouse events */
+void psmac_solo_adb_unlock(void) { unlock(); }
+
+static void adb_listen_end(void)
+{
+    if (!adb.listening) return;
+    adb.listening = 0;
+    adb.listens++;
+    TRACE("ADB listen to %d register %d: %d byte(s) %02x %02x\n", adb.laddr, adb.lreg, adb.ln, adb.lbuf[0], adb.lbuf[1]);
+    psmac_adb_solo_listen(adb.laddr, adb.lreg, adb.lbuf, adb.ln < 2 ? adb.ln : 2);
+}
 static void adb_talk(uint8_t cmd)
 {
-    int addr = cmd >> 4, kind = (cmd >> 2) & 3;
+    int addr = cmd >> 4, kind = (cmd >> 2) & 3, reg = cmd & 3;
     adb.cmds++;
-    TRACE("ADB command %02x (addr %d %s reg %d): no devices\n", cmd, addr, kind == 3 ? "talk" : kind == 2 ? "listen" : "reset/flush", cmd & 3);
-    adb.direction = 0; adb.datasize = 0;
-    if (kind == 3) { adb.last_talk = addr; adb.talks++; }
+    adb.direction = 0; adb.datasize = 0; adb.nx = 0; adb.srq = 0; adb.talk_due = 0; adb.listening = 0;
+    adb.last_cmd = cmd;
+    if (kind == 3) { adb.last_talk = addr; adb.talks++; adb.talk_due = 1; }
+    else if (kind == 2 && psmac_adb_solo_has(addr)) {
+        adb.listening = 1; adb.laddr = addr; adb.lreg = reg; adb.ln = 0; adb.direction = 1;
+    } else if (kind == 0 && reg == 0) psmac_adb_solo_reset();     /* SendReset */
+    else if (kind == 0 && reg == 1) psmac_adb_solo_flush(addr);   /* Flush */
+    TRACE("ADB command %02x (addr %d %s reg %d)%s\n", cmd, addr, kind == 3 ? "talk" : kind == 2 ? "listen" : "reset/flush", reg,
+          psmac_adb_solo_has(addr) ? "" : ": no device there");
     adb.waiting_cmd = 0;
 }
 static void adb_newstate(int s)
 {
     if (s == adb.state) return;
+    int was = adb.state;
     adb.state = s;
     switch (s) {
     case ADB_NEW_COMMAND:
+        adb_listen_end();
+        adb.event = ADB_EV_NONE;            /* an event the ROM met with a command of its own: the data waits for the next */
         adb.direction = 1; adb.waiting_cmd = 1; adb.irq = 0;
         adb.pending = 1; adb.due = via_now() + us_to_ticks(800);
         break;
     case ADB_XFER_EVEN: case ADB_XFER_ODD:
-        if (adb.datasize > 0 && !adb.direction) { adb.send = adb.buffer[0]; adb.datasize--; for (int i = 0; i < adb.datasize; i++) adb.buffer[i] = adb.buffer[i + 1]; }
+        if (was == ADB_IDLE && adb.event) {
+            /* the ROM takes the idle event: the autopoll's answer (the last command again), or a time-out with a
+               service request (nobody answers; the line low at the second byte too) */
+            adb.answered++;
+            adb.talk_due = adb.event == ADB_EV_AUTOPOLL;
+            adb.event = ADB_EV_NONE;
+            adb.nx = 0; adb.datasize = 0; adb.direction = 0; adb.srq = 1;
+        }
+        if (adb.talk_due) {
+            adb.talk_due = 0;
+            adb.datasize = psmac_adb_solo_talk(adb.last_cmd >> 4, adb.last_cmd & 3, adb.buffer);
+            adb.srq = psmac_adb_solo_srq(adb.last_cmd >> 4);
+            if (adb.datasize) TRACE("ADB talk %02x answered: %02x %02x%s\n", adb.last_cmd, adb.buffer[0], adb.buffer[1], adb.srq ? ", service request" : "");
+        }
+        if (adb.listening) { if (adb.ln < 4) adb.lbuf[adb.ln++] = via.sr; }
+        if (adb.datasize > 0 && !adb.direction) {
+            adb.send = adb.buffer[0]; adb.datasize--; for (int i = 0; i < adb.datasize; i++) adb.buffer[i] = adb.buffer[i + 1];
+            adb.irq = adb.nx == 1 && adb.srq;   /* the second byte: another device asks for service */
+        }
         else { adb.send = 0; adb.irq = 1; }          /* nothing to say: the line the ROM reads as "no response" */
+        adb.nx++;
         adb.pending = 1; adb.due = via_now() + us_to_ticks(800);
         break;
     case ADB_IDLE:
-        adb.irq = 0; adb.pending = 0;
+        adb_listen_end();
+        adb.irq = 0; adb.pending = 0; adb.event = ADB_EV_NONE;
+        adb.idle_since = via_now();
         break;
     }
 }
+/* The idle state: a device with something to say makes the transceiver's event, 2 ms after the ROM went idle (its own
+   poll is over by then); one the ROM does not take within half a second (interrupts off) is taken back and tried again
+   two seconds later */
+static void adb_idle_event(uint64_t now)
+{
+    if (adb.state != ADB_IDLE) return;
+    if (adb.event) {
+        if (now - adb.event_at > us_to_ticks(500000)) {
+            adb.event = ADB_EV_NONE; adb.irq = 0; via.ifr &= ~IFR_SR; adb.taken_back++;
+            adb.retry_at = now + us_to_ticks(2000000);
+        }
+        return;
+    }
+    if (now < adb.retry_at || now - adb.idle_since < us_to_ticks(2000)) return;
+    int a = psmac_adb_solo_pending();
+    if (a < 0) return;
+    adb.event = ((adb.last_cmd & 0x0f) == 0x0c && (adb.last_cmd >> 4) == a) ? ADB_EV_AUTOPOLL : ADB_EV_SRQ;
+    adb.event_at = now; adb.events++;
+    psmac_adb_solo_event();
+    via.sr = adb.last_cmd;                  /* the byte the ROM throws away */
+    adb.irq = 1;
+    via.ifr |= IFR_SR;
+}
 static void adb_tick(uint64_t now)
 {
+    if (psmac_adb_solo_on()) adb_idle_event(now);
     if (!adb.pending || now < adb.due) return;
     adb.pending = 0;
     if (adb.state == ADB_NEW_COMMAND) { adb_talk(via.sr); via.ifr |= IFR_SR; }
@@ -691,7 +779,7 @@ unsigned psmac_solo_ipl(void)
 void psmac_solo_service(void)
 {
     if (!psmac_board_solo) return;
-    lock(); via_timers(via_now()); set_level(); unlock();
+    lock(); via_timers(via_now()); psmac_adb_solo_poll(); set_level(); unlock();
 }
 void psmac_solo_reset(void)
 {
@@ -700,6 +788,8 @@ void psmac_solo_reset(void)
     via.orb = via.ora = via.ddrb = via.ddra = via.acr = via.pcr = via.ifr = via.ier = 0; via.t1_run = via.t2_run = 0;
     via.next_vbl = now + VBL_TICKS; rtc.next_second = now + VIA_HZ;
     adb.state = ADB_IDLE; adb.irq = 0; adb.pending = 0; adb.datasize = 0;
+    adb.event = ADB_EV_NONE; adb.listening = 0; adb.talk_due = 0; adb.last_cmd = 0; adb.idle_since = now; adb.retry_at = 0;
+    psmac_adb_solo_restart();               /* the virtual keyboard and mouse wait to be found again (psmac_adb.c) */
     for (int c = 0; c < 2; c++) {
         for (int i = 0; i < 16; i++) {
             scc.wr[c][i] = 0;
@@ -724,7 +814,7 @@ void psmac_solo_init(void)
     static const char *const keys[] = { "mac.scsi0", "mac.scsi1", "mac.scsi2", "mac.scsi3", "mac.scsi4", "mac.scsi5", "mac.scsi6" };
     for (int i = 0; i < 7; i++) { const char *p = psmac_option(keys[i]); if (p) disk_add_file(p); }
     psmac_solo_reset();
-    kprintf("[PSMAC:SOLO] no Macintosh: VIA, RTC/PRAM, ADB (no devices), SCC, IWM (no drive) and an NCR 5380 answered here\n");
+    kprintf("[PSMAC:SOLO] no Macintosh: VIA, RTC/PRAM, ADB (psmac_adb.c's keyboard and mouse unless mac.adb=off), SCC, IWM (no drive) and an NCR 5380 answered here\n");
 }
 static void pram_overrides(void)
 {
@@ -765,8 +855,11 @@ void psmac_solo_options(const char *args)
 void psmac_solo_report(void)
 {
     if (!psmac_board_solo) return;
-    kprintf("[PSMAC:SOLO] VIA IFR %02x IER %02x ACR %02x T1 %s T2 %s, %u VBLs | ADB state %d %u cmds | RTC %u cmds secs %08x\n",
-            via.ifr, via.ier, via.acr, via.t1_run ? "on" : "off", via.t2_run ? "on" : "off", via.vbls, adb.state, adb.cmds, rtc.cmds, rtc.seconds);
+    kprintf("[PSMAC:SOLO] VIA IFR %02x IER %02x ACR %02x T1 %s T2 %s, %u VBLs | ADB state %d %u cmds, %u listens, %u idle events "
+            "(%u taken, %u taken back) | RTC %u cmds secs %08x\n",
+            via.ifr, via.ier, via.acr, via.t1_run ? "on" : "off", via.t2_run ? "on" : "off", via.vbls, adb.state, adb.cmds, adb.listens,
+            adb.events, adb.answered, adb.taken_back, rtc.cmds, rtc.seconds);
+    psmac_adb_report();
     /* every disk, and how often each ID was selected: a second disk the Mac never shows (the user's
        RiptideFix.img, 19 November) was invisible here when only disk 0 was counted (psmac_scsidev.c's lines) */
     psmac_scsidev_report();

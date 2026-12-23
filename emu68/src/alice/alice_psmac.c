@@ -152,6 +152,9 @@ void psmac_input_put(uint32_t type, int32_t a, int32_t b, int32_t c)
     in_src = was;
 }
 int psmac_input_attached(void) { return inr && inr->attached; }
+static uint8_t kb_last[8];                       /* the keys held now, all sources together (in_attach_poll gives them to .PiInput when it opens) */
+/* the same, for the solo board's ADB keyboard when the host first finds it (psmac_adb.c) */
+void psmac_input_held(uint8_t report[8]) { for (int i = 0; i < 8; i++) report[i] = kb_last[i]; }
 uint32_t psmac_input_backlog(void) { return inr && inr->attached ? inr->head - inr->tail : 0; }   /* events .PiInput has not taken yet */
 /* the sources a keyboard or a mouse has been used from since the start: bit 0 Bluetooth, bit 1 USB (the Classic
    Mode page, psmac_classic.c: it warns before the radio a keyboard needs is turned off) */
@@ -449,7 +452,6 @@ static void in_repeat_poll(void)
 }
 
 /* a USB boot-protocol keyboard report (modifiers, reserved, 6 usages): diff against the last one */
-static uint8_t kb_last[8];                       /* the keys held now, all sources together (in_attach_poll gives them to .PiInput when it opens) */
 void psmac_consumer_key(uint16_t usage, int down)   /* bt/bt_pi.c: a Consumer page key (volume, mute, play) */
 {
     if (!kbd_map(0x000c0000u | usage, down, kb_last[0]) && down) {
@@ -1101,6 +1103,7 @@ int psmac_eth_testbed_poll(volatile struct an_unit *u)
    types a few letters, with the whole thing visible in the MAME screenshots. On hardware the
    option is simply not given. */
 static uint32_t intest_at, intest_kind; static int intest_step; static uint64_t intest_next;
+static uint32_t inhold_secs;                         /* mac.inputhold=: how long Shift is held */
 static char type_word[64]; static uint32_t type_len;                  /* mac.inputtype= */
 static int click_pt[8][3], click_n, click_i, click_phase;   /* mac.inputclick=: x, y, Option */
 /* mac.inputabout=SECONDS: a second script, for the Finder: the mouse walks to the Apple menu,
@@ -1244,6 +1247,25 @@ static void in_testbed_poll(void)
         }
         intest_next = now + in_hz() * gap_ms / 1000; return;
     }
+    if (intest_kind == 9) {
+        /* mac.inputhold=SECONDS,HOLD (15 December 2026, docs/08 item 197): Shift held on a USB keyboard from SECONDS after
+           the 68k's start for HOLD seconds, then let go, through the real report path: on the solo board across the hand-
+           over from its ADB keyboard to .PiInput, which must leave nothing in KeyMap (QEMU's own sendkey with a hold time
+           never let go in that testbed). The heartbeats' [INPUT] lines show KeyMap before and after. */
+        uint8_t r[8] = { 0 };
+        if (intest_step == 0) {
+            r[0] = 0x02;
+            intest_step = 1;
+            frf_native_usb_keyboard_boot_report(r);
+            kprintf("[PSMAC] input hold script: Shift down for %u s\n", inhold_secs);
+            intest_next = now + in_hz() * inhold_secs;
+            return;
+        }
+        frf_native_usb_keyboard_boot_report(r);
+        intest_at = 0;
+        kprintf("[PSMAC] input hold script: Shift up; done\n");
+        return;
+    }
     if (intest_kind == 7) {
         /* mac.inputmods=SECONDS (24 November 2026, docs/08 item 139): the owner's "some key held down", through the
            real report path with sources. A Bluetooth keyboard with a pointer (link 0, 00:11:22:33:44:55): Control-
@@ -1360,6 +1382,7 @@ void psmac_alice_input_click(uint32_t seconds, const int *pts, int n)
 void psmac_alice_input_drag(uint32_t seconds)  { intest_at = seconds; intest_kind = 4; }   /* the cursor walks right, onto the second screen (docs/10) */
 void psmac_alice_input_edge(uint32_t seconds)  { intest_at = seconds; intest_kind = 6; }   /* the edge jump between the screens (docs/10) */
 void psmac_alice_input_mods(uint32_t seconds)  { intest_at = seconds; intest_kind = 7; }
+void psmac_alice_input_hold(uint32_t seconds, uint32_t hold) { intest_at = seconds; intest_kind = 9; inhold_secs = hold; }
 void psmac_alice_input_type(uint32_t seconds, const char *word)   /* mac.inputtype= (docs/27) */
 {
     type_len = 0;

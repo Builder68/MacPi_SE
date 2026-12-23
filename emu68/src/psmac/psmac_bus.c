@@ -475,6 +475,11 @@ static void psmac_read_options(void)
         extern void psmac_alice_input_type(uint32_t, const char *); psmac_alice_input_type(n, *tok == ',' ? tok + 1 : "");
     }
     if ((tok = find_token(args, "mac.inputdrag="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_drag(uint32_t); psmac_alice_input_drag(n); }
+    if ((tok = find_token(args, "mac.inputhold="))) {   /* the testbed: Shift held from SECONDS for HOLD seconds (docs/08 item 197) */
+        tok += 14; uint32_t n = 0, h = 60; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0');
+        if (*tok == ',') { tok++; h = 0; while (*tok >= '0' && *tok <= '9') h = h * 10 + (*tok++ - '0'); }
+        extern void psmac_alice_input_hold(uint32_t, uint32_t); psmac_alice_input_hold(n, h);
+    }
     if ((tok = find_token(args, "mac.inputmods="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_mods(uint32_t); psmac_alice_input_mods(n); }
     if ((tok = find_token(args, "mac.inputedge="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_edge(uint32_t); psmac_alice_input_edge(n); }
     if ((tok = find_token(args, "mac.inputright="))) { tok += 15; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_right(uint32_t); psmac_alice_input_right(n); }

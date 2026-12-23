@@ -9072,3 +9072,45 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      git:b0f32d2).* The tour in colour at 480 x 320: identical pictures on both processors in all seven views, 68k
      102-790 ms, ARM 14-186 ms. Not tested: thousands or millions (CopyBits maps the 64 colours exactly there, where
      at 256 it takes the nearest of the System's palette), the SE board's two screens, a real Pi.
+
+197. **USB and Bluetooth keyboards and mice from the ROM's start on the solo board (15 December 2026, the fork's
+   build 1).** The tester, testing the solo board on a Pi Zero 2 W: the USB keyboard and mouse came alive only
+   once the startup disk had loaded, so nothing before it answered them, not even the alert that offers to restart
+   in 32-bit mode. A real Macintosh reads its keyboard and mouse from the ROM's start.
+   - *Why.* The Pi's keyboards and mice reach the Mac through `.PiInput` (docs/09), which the declaration ROM marks
+     to be opened at start; but the IIci ROM opens such slot drivers only once the System file is open (item 67's
+     reading of the ROM, $40802240). Until then the kernel only kept the keys held from power-on in KeyMap (item 136),
+     and nothing moved the pointer. The solo board's own ADB transceiver (`psmac_board_solo.c`, MAME's macadb.cpp as
+     the model) had no devices: every Talk timed out. The baseline run shows it, the ROM's scan of all sixteen
+     addresses with nobody there, and the "insert disk" screen's pointer fixed at the top left.
+   - *What was done.* Item 151's two virtual devices (`psmac_adb.c`: the keyboard at 2, handler 2, the mouse at 3,
+     handler 1, USB usages to ADB codes, Caps Lock locking, the right and middle buttons as Command- and Option-clicks,
+     `mac.adbspeed`) are now also the solo board's own, alone on its bus and answered whole by its transceiver (no real
+     bus to share, so none of item 151's multiplexer). The transceiver learned the rest of the IIci ROM's protocol as
+     item 151 read it: a Talk's bytes taken from the device at the first data state (the ROM's poll is a Talk register
+     0 and then idle at once, so bytes taken at the command would be lost), the line low at the second byte when the
+     other device has data (a service request), a Listen's bytes taken as the ROM writes them before each state
+     (register 3 moves a device: the ROM's fifty rounds of address resolution move each to 15 and back), SendReset
+     and Flush, and in the idle state the transceiver's own event, 2 ms after the ROM went idle: one byte with the line
+     low, then the polled device's answer if it was the one with data, else a time-out with a service request; an
+     event not taken within half a second is taken back and tried again two seconds later. The devices take the
+     Pi's input from the 68k's start until `.PiInput` opens (`psmac_adb_takes_input`: the ring's attached word), then
+     let go of what is no longer held and keep what still is until it is let go, and then let go of it themselves:
+     `.PiInput` is given the keys held, finds their KeyMap bits already set, does not own them, and left Shift in
+     KeyMap for good when the ADB keyboard said nothing more (the second test run; the first, letting go of everything
+     at the hand-over, took Shift out of KeyMap under a finger still on it). After that they stay on the bus with
+     nothing to say. The 68k's RESET (and A/UX's switch of tables, which drops the
+     ring) gives them the input back. The keys held before the ROM first talks to the keyboard go down when it does.
+     `mac.adb=off` leaves them out; the SE and Plus boards are unchanged.
+   - *Tested (QEMU, solo board, kernel built on the fork's branch `solo-adb-input`).* With no disk: the ROM finds both
+     devices (Talk register 3 answered 62 02 and 6d 01) and runs its address resolution; at the "insert disk" screen
+     QEMU's USB mouse moves the pointer from the top left to the middle of the screen (4 reports), and a, Shift-b and
+     Control-Option-c arrive as 12 key transitions, none dropped. With System 7.1 (an OpenRetroSCSI image): Shift
+     held from 30 s goes into KeyMap through the ADB keyboard before `.PiInput` opens (t = 52.5 s), the hand-over is
+     logged, the Finder comes up and the mouse moves it through `.PiInput`. QEMU's own `sendkey` with a hold time never
+     let go in this testbed, so the release is tested with a new testbed option, `mac.inputhold=SECONDS,HOLD` (Shift
+     down through the USB report path for HOLD seconds): with 15,60 the ADB keyboard has Shift from the ROM's first
+     Talk, `.PiInput` opens at 50 s, Shift goes up at 75 s through the ADB keyboard ("after the hand-over: modifiers
+     02 let go") and the heartbeat finds nothing left in KeyMap. Not tested: a real Pi (the tester's Zero 2
+     W), Bluetooth keyboards and mice, the 24/32-bit alert itself (the test image starts without it), the startup
+     key combinations beyond Shift, A/UX on the solo board.
