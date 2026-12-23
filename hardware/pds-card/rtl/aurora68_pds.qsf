@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# aurora68_pds.qsf - pin assignments for Card P's CPLD, written by tools/gen_kicad.py from tools/design.py
-# (the same table the schematic is drawn from). Every signal the classic PiStorm has is on the PiStorm's
+# aurora68_pds.qsf - pin assignments for Card P's CPLD, written from the same table
+# as the draft board's schematic (that board is not in this fork: ../README.md). Every signal the classic PiStorm has is on the PiStorm's
 # own pin (reference/pistorm/rtl/pistorm.qsf); the slot card's new signals are on pins the PiStorm leaves free.
 # The footprint is wired like the PiStorm's for an EPM570 (pins 37, 39, 88, 90 power), which an EPM240
 # also fits (those pins are I/O on the EPM240 and are left unused): try the EPM240 first.

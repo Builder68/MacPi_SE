@@ -485,6 +485,10 @@ granted away (Apple's text); the card's power budget (1.5 A at +5 V, 7 W in all)
 
 ## 9. A first design: Card P in KiCad (24 November 2026)
 
+*Note in this fork, 23 December 2026: the KiCad draft described here was taken out of `hardware/pds-card/`, which keeps the
+CPLD firmware, `PROTOCOL.md` and the pinout. The draft is in farsonic's repository, release 0.23.1. This fork's own SE card
+is in `hardware/macpi-se/`.*
+
 `hardware/pds-card/` holds a first draft of Card P (section 5.1) as a KiCad 8 project, generated from a Python
 description (`tools/design.py`) and checked by script, not yet by KiCad's ERC and DRC, not reviewed and not built;
 its README is the long form. In short:
