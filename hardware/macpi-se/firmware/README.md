@@ -10,7 +10,7 @@
 | `MacPi_SE_CPLD_00105D01_untested.pof` | the Quartus Programmer | `9995436b985068717c8a31699f3e0b23f95d71814c1989edeef2afb43ebe8405` |
 
 > **The pins are not those of the PiStorm Rev B,** although the chip is the same: 54 of the 55 shared signals moved.
-> The pin assignments, `MacPi_SE_CPLD_pins.qsf`, are in the [release](https://github.com/Builder68/Aurora68/releases).
+> The pin assignments, `MacPi_SE_CPLD_pins.qsf`, are in the [release](https://github.com/Builder68/MacPi_SE/releases).
 
 ## Which firmware fits which board
 

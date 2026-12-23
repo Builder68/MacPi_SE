@@ -32,7 +32,7 @@ hasn't been tried yet.
 | Look at the board | [Gerber and drill files](../hardware/macpi-se/gerbers), [the back of the board](../hardware/macpi-se/docs/board-bottom.png) |
 | Get the CPLD firmware | [Compiled firmware 00105D01](../hardware/macpi-se/firmware/README.md) |
 | Know which pins the CPLD uses | [CPLD pins](../hardware/macpi-se/docs/cpld-pins.md) |
-| Download the firmware, its pin file and the test kernel together | [Releases](https://github.com/Builder68/Aurora68/releases) |
+| Download the firmware, its pin file and the test kernel together | [Releases](https://github.com/Builder68/MacPi_SE/releases) |
 | Know how it was tested without a Mac | [The simulation workbench](../hardware/macpi-se/docs/workbench.md) |
 | Know which tools were used, and run some tests | [The tools](../hardware/macpi-se/docs/toolchain.md) |
 | Compare the firmware with Aurora68's Card P | [Firmware comparison](../hardware/macpi-se/docs/firmware-comparison.md) |
@@ -49,7 +49,7 @@ hasn't been tried yet.
 
 **Reviews are welcome**
 
-Found a mistake, or have a question? Open an [issue](https://github.com/Builder68/Aurora68/issues). Reviews of the schematic, the
+Found a mistake, or have a question? Open an [issue](https://github.com/Builder68/MacPi_SE/issues). Reviews of the schematic, the
 slot's pinout and the firmware's timing help the most. For Aurora68 itself, go to [farsonic's repository](https://github.com/farsonic/Aurora68).
 
 ## About this repository
