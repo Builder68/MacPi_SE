@@ -9197,7 +9197,8 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      the kernel's own pulses are not taken for the button (read in the Verilog and psmac_gpio.c).
    - *Its own usercode* (19 December 2026): the CPLD file carries `00105E02` (`5E` for SE, `02` the test version) and the
      kernel's log names it, so a tester's log says which logic ran. The first file of 18 December, the same logic with
-     Quartus's checksum as its usercode (`0017558D`), is named too. So is `00105D01`, the MacPi SE card's (23 December 2026).
+     Quartus's checksum as its usercode (`0017558D`), is named too. So is `00105D01`, the MacPi SE card's (23 December 2026),
+     and the two of the MacPi board (github.com/Builder68/MacPi): `00105F01`, Plus build, and `00105501`, 512Ke build.
    - Not run on an SE. The branch's author had not run it either.
 201. **A 512Ke with a SCSI chip added: `mac.board=512ke-scsi` (23 December 2026).** A 512Ke has no SCSI, so
    `mac.board=512ke` answers the 5380 as an empty bus and ignores `mac.sescsi=`. An expansion board can put a 5380 where

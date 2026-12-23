@@ -70,7 +70,7 @@ So what's different here?
 | USB and Bluetooth keyboards and mice work from the start, before the System loads | A Pi alone (`mac.board=solo`) | Emulator. Mouse confirmed on a real Pi Zero 2 W |
 | System 7 runs in 24-bit mode, and the Mac's own choice of 24-bit or 32-bit is kept | A Pi alone. The memory fix is in code that every board uses | Emulator, and a real Pi Zero 2 W |
 | The reset button restarts the Mac (part of farsonic's own branch `se-report-0.23`) | SE and other compact Macs | Emulator start only |
-| The log names MacPi SE's CPLD firmware | MacPi SE | Compiled only |
+| The log names our boards' CPLD firmware | MacPi SE and [MacPi](https://github.com/Builder68/MacPi) | Compiled only |
 | `mac.cpldclk=100`: a 100 MHz clock, for CPLD files made for it. **Not for MacPi SE** | Compact Macs | Emulator start only |
 | `mac.board=512ke-scsi`: a Macintosh 512Ke with an added SCSI chip | 512Ke | Emulator, with no disk attached |
 | Card P holds address and data for 50 ns, not 30 | Card P's CPLD firmware | Simulation: passes. [Trial compile](../hardware/macpi-se/docs/firmware-comparison.md#about-the-card-p-compile): too big for the EPM240 |
