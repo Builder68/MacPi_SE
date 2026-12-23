@@ -75,6 +75,10 @@ static volatile uint32_t *const stmr  = (volatile uint32_t *)(PERI + 0x003000); 
 
 static uint32_t INPUT[3], OUTPUT[3], CLEAR_BITS;
 static int pi4;                 /* a Pi 4 / CM4 strobes twice as long (its GPIO block is faster) */
+/* mac.cpldclk=100 (18 December 2026, docs/22 section 11): a CPLD image made for a 100 MHz clock, such as the external-E
+   test image of the PiStorm on the SE's slot. It gets that clock, and each strobe is held and spaced by three reads of
+   the GPIO levels, as that bench's own host code did when its System reached the Finder. */
+static int clk100;
 static int gpio_ready;
 static uint32_t timeouts;
 /* Card P (docs/22, hardware/pds-card/PROTOCOL.md): REG_STATUS bit 12 says the CPLD is the slot card's, bit 11 that
@@ -97,11 +101,14 @@ static inline uint64_t ustime(void)
 }
 static void usleep(uint32_t us) { uint64_t t = ustime() + us; while (ustime() < t) ; }
 
+static inline void settle(void) { (void)gpio[13]; (void)gpio[13]; (void)gpio[13]; }
+
 /* a register write to the CPLD: data lines out, value and register select on, strobe, lines back in */
 static inline void reg_write(uint32_t reg, uint32_t value)
 {
     gpio[7] = LE32(((value & 0xffff) << 8) | (reg << PIN_A0));
-    if (pi4) { gpio[7] = LE32(1 << PIN_WR); gpio[7] = LE32(1 << PIN_WR); gpio[7] = LE32(1 << PIN_WR); gpio[10] = LE32(1 << PIN_WR); gpio[10] = LE32(1 << PIN_WR); }
+    if (clk100) { gpio[7] = LE32(1 << PIN_WR); settle(); gpio[10] = LE32(1 << PIN_WR); settle(); }
+    else if (pi4) { gpio[7] = LE32(1 << PIN_WR); gpio[7] = LE32(1 << PIN_WR); gpio[7] = LE32(1 << PIN_WR); gpio[10] = LE32(1 << PIN_WR); gpio[10] = LE32(1 << PIN_WR); }
     else     { gpio[7] = LE32(1 << PIN_WR); gpio[10] = LE32(1 << PIN_WR); }
     gpio[10] = LE32(CLEAR_BITS);
 }
@@ -129,6 +136,7 @@ static uint32_t status_read(void)
     gpio[7] = LE32(REG_STATUS << PIN_A0);
     gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD);
     if (pi4) { gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD); gpio[7] = LE32(1 << PIN_RD); }
+    if (clk100) settle();
     uint32_t value = LE32(gpio[13]);
     gpio[10] = LE32(CLEAR_BITS);
     return (value >> 8) & 0xffff;
@@ -165,12 +173,12 @@ static uint32_t pllc_per_hz(void)
 }
 static void setup_gpclk(void)
 {
-    uint32_t usual = pi4 ? 5 : 6, per = pllc_per_hz();
+    uint32_t usual = (pi4 ? 5 : 6) * (clk100 ? 2 : 1), want = clk100 ? 100000000u : 200000000u, per = pllc_per_hz();
     gpclk_div = usual;
     if (per >= 400000000u && per <= 3200000000u) {
         uint32_t f = per / usual;
-        if (f < 180000000u || f > 220000000u) {
-            gpclk_div = (per + 100000000u) / 200000000u;
+        if (f < want / 10 * 9 || f > want / 10 * 11) {
+            gpclk_div = (per + want / 2) / want;
             if (gpclk_div < 2) gpclk_div = 2;
         }
     }
@@ -306,6 +314,9 @@ void psmac_gpio_init(void)
     CLEAR_BITS = pi4 ? CLEAR_BITS_PI4 : CLEAR_BITS_PI3;
     OUTPUT[0] = GPFSEL0_OUTPUT; OUTPUT[1] = GPFSEL1_OUTPUT; OUTPUT[2] = pi4 ? GPFSEL2_OUTPUT_PI4 : GPFSEL2_OUTPUT_PI3;
     INPUT[0] = GPFSEL0_INPUT;   INPUT[1] = GPFSEL1_INPUT;   INPUT[2] = pi4 ? GPFSEL2_INPUT_PI4 : GPFSEL2_INPUT_PI3;
+    extern const char *psmac_option(const char *key);
+    const char *co = psmac_option("mac.cpldclk");
+    clk100 = co && co[0] == '1' && co[1] == '0' && co[2] == '0' && !(co[3] >= '0' && co[3] <= '9');
     setup_gpclk();
     gpio[10] = LE32(CLEAR_BITS);
     inp();
@@ -336,14 +347,15 @@ void psmac_gpio_init(void)
     }
     if (gpclk_src_mhz)
         kprintf("[PSMAC:GPIO] CPLD clock on GPIO 4: PLLC_PER %u MHz / %u = %u MHz%s\n", gpclk_src_mhz, gpclk_div, gpclk_src_mhz / gpclk_div,
-                gpclk_div == (pi4 ? 5u : 6u) ? "" : " (not the usual divider: PLLC is not where the firmware usually puts it)");
+                gpclk_div == (pi4 ? 5u : 6u) * (clk100 ? 2u : 1u) ? "" : " (not the usual divider: PLLC is not where the firmware usually puts it)");
     else
-        kprintf("[PSMAC:GPIO] CPLD clock on GPIO 4: PLLC unreadable, divider %u as usual (200 MHz from a %u MHz PLLC)\n", gpclk_div, pi4 ? 1000 : 1200);
+        kprintf("[PSMAC:GPIO] CPLD clock on GPIO 4: PLLC unreadable, divider %u as usual (%u MHz from a %u MHz PLLC)\n", gpclk_div, clk100 ? 100 : 200, pi4 ? 1000 : 1200);
+    if (clk100)
+        kprintf("[PSMAC:GPIO] mac.cpldclk=100: the CPLD's clock at 100 MHz and longer strobes, for a CPLD image made for them\n");
     kprintf("[PSMAC:GPIO] classic PiStorm protocol up (%s timings, status %04x, RESET %s)\n",
             pi4 ? "Pi 4" : "Pi 3", status_read(), psmac_gpio_reset_asserted() ? "asserted" : "free");
     /* which firmware the CPLD carries (above, psmac_gpio_jtag), once, before the 68k's first cycle;
        mac.jtag=off leaves the JTAG pins alone */
-    extern const char *psmac_option(const char *key);
     const char *jo = psmac_option("mac.jtag");
     if (!jo || jo[0] != 'o' || jo[1] != 'f') {
         if (psmac_gpio_jtag(&cpld_id, &cpld_uc) == 0) {

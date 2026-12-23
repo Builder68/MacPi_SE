@@ -842,6 +842,13 @@ was used for weeks without trouble (docs/08 items 60-65), so why it matters on t
 log being drawn by the core that serves the bus while the slot's longer cycles run. Both are worth a log from that
 bench.
 
+*18 December 2026, the test image's clock (the fork).* The bench's archive has the image's source and reports: it is
+made and timed for a 100 MHz clock (0.497 ns to spare at 10 ns, so about 105 MHz at most by Quartus's slow model), and
+the host code that reached the Finder gave it that clock and held each strobe for three reads of the GPIO levels.
+Aurora68's kernel gives 200 MHz and short strobes. `mac.cpldclk=100` makes it do as that host code did; without the
+option nothing changes. The image's register protocol and reset bit are the classic ones the kernel uses. *Tested in
+QEMU only, which has no CPLD: the option is read and the divider doubles; not tried on a real PiStorm.*
+
 ## Sources
 
 - "Macintosh SE PiStorm PDS and onboard E-clock feasibility test", final engineering report, 26 November 2026, and a
