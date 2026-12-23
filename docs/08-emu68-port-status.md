@@ -9187,3 +9187,12 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      translated code runs at EL0. A 68k access there is a permission fault, taken by the same data-abort path as a
      missing page (vectors.c, EC $24, no test of the fault status), and in_pi_alias sends it to RAM like the rest of
      the window. Read from the source, 16 December; not tested by an access.
+200. **The SE's reset button restarts the Mac; a Rev B test of Card P's logic (18 December 2026).** Two things for a
+   first run of this fork's CPLD logic on a real SE's processor direct slot, on the breadboard of docs/22 section 11.
+   - *The reset button*, taken from upstream's branch `se-report-0.23` (its docs/08 item 196, an SE owner's report): a
+     reset of the board from outside took the ROM overlay off again and left the 68k running on cleared chips.
+     `se_overlay_off_gpio` now also sends the 68k to the ROM's reset entry. The branch's other change, to the
+     network driver in the declaration ROMs (`mac/enet.s`), is not taken here: it is not in the kernel.
+   - *With this CPLD logic:* PI_RESET reads "free" while the CPLD pulls /RESET itself, as on the classic PiStorm, so
+     the kernel's own pulses are not taken for the button (read in the Verilog and psmac_gpio.c).
+   - Not run on an SE. The branch's author had not run it either.
