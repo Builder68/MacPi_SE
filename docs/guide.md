@@ -22,6 +22,8 @@ mice, USB sticks, and a remote control. What has been checked on the hardware an
 emulator is listed in `RELEASE-NOTES.md`; the day-by-day record is `docs/08`. The steps below set up
 the card; "Disks and disk images: what works" (below) says which disks the Mac can use.
 
+**Every `cmdline.txt` setting, by subject and in short:** [cmdline.md](cmdline.md) (this fork's, 23 December 2026).
+
 **The Plus, 512Ke, 512K and 128K (new in 0.14).** The same kernel has boards for
 the other compact Macs: `mac.board=plus`, `512ke`, `512k` or `128k` in `cmdline.txt` in place of
 `mac.board=se`; everything else on the card is as for the SE. All four reach System 7.1's Finder in
