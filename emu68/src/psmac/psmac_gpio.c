@@ -258,6 +258,9 @@ const char *psmac_cpld_name(uint32_t uc)
         { 0x00336118, "EPM570 bitstream" }, { 0x003354F0, "EPM570 bitstream_experimental" }, { 0x00337130, "EPM570 bitstream_long_data" },
         { 0x00336000, "EPM570 bitstream_long_hold" }, { 0x00338451, "EPM570 bitstream_longer_hold" }, { 0x0033700A, "EPM570 bitstream_original" },
         { 0x00187AFD, "MAX V 5M240Z maxv_bitstream" },
+        { 0x00105D01, "MacPi SE, version 1 (hardware/macpi-se)" },     /* this fork's own: 00105Dnn, nn the version */
+        { 0x00105E02, "Card P's logic for a PiStorm Rev B on the SE's slot, test 2" },     /* this fork's own: 00105Enn, nn the test version */
+        { 0x0017558D, "Card P's logic for a PiStorm Rev B on the SE's slot, test 2, first file" },   /* the same logic, with Quartus's checksum */
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].code == uc) return t[i].name;
     if (uc == 0xffffffffu || uc == 0) return "no answer on the JTAG pins";

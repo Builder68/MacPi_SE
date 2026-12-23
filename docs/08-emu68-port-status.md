@@ -9195,4 +9195,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      network driver in the declaration ROMs (`mac/enet.s`), is not taken here: it is not in the kernel.
    - *With this CPLD logic:* PI_RESET reads "free" while the CPLD pulls /RESET itself, as on the classic PiStorm, so
      the kernel's own pulses are not taken for the button (read in the Verilog and psmac_gpio.c).
+   - *Its own usercode* (19 December 2026): the CPLD file carries `00105E02` (`5E` for SE, `02` the test version) and the
+     kernel's log names it, so a tester's log says which logic ran. The first file of 18 December, the same logic with
+     Quartus's checksum as its usercode (`0017558D`), is named too. So is `00105D01`, the MacPi SE card's (23 December 2026).
    - Not run on an SE. The branch's author had not run it either.
