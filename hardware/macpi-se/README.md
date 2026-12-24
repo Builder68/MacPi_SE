@@ -31,6 +31,7 @@ Pi takes over the SE's bus and runs the Mac's software; the SE's own 68000 stays
 | Folder | Contents |
 |---|---|
 | [`gerbers/`](gerbers) | Gerber and drill files, exported from KiCad 10 |
+| [`bom/`](bom/MacPi_SE_V1.0_bom.csv) | the parts list |
 | [`docs/`](docs) | the [schematic](docs/schematic.pdf), [the simulation](docs/workbench.md), [the tools](docs/toolchain.md), the [firmware comparison](docs/firmware-comparison.md) and pictures |
 | [`firmware/`](firmware/README.md) | the compiled CPLD firmware, `.svf` and `.pof`. The [pin file](docs/cpld-pins.md) is in the release |
 

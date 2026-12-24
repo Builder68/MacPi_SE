@@ -1,0 +1,13 @@
+Reference,Qty,Value,Package,Part number,Manufacturer,LCSC,Note
+C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13,13,100 nF,0603,,,C14663,
+C14 C15 C16,3,22 uF 16 V tantalum,EIA-3528 (case B),TAJB226K016RNJ,Kyocera AVX,C8020,
+D1,1,Green LED,0603,KT-0603G,,C12624,Activity light
+J1,1,"DIN 41612 type R plug, 96 pins, male, straight",Through-hole,09731966903,HARTING,,To the SE's slot; on the bottom side
+J2,1,"2x20 pin header, right angle, 2.54 mm",Through-hole,TSW-120-08-L-D-RA,Samtec,,To the Raspberry Pi
+R1 R2,2,4.7 kohm,0603,,,C23162,
+R10,1,330 ohm,0603,,,C23138,
+U1,1,EPM240T100C5N CPLD,TQFP-100,EPM240T100C5N,,C10041,
+U2 U3 U4 U5,4,74LVC16373 latch,"TSSOP-48, 6.1 mm","74LVC16373ADGG,118",Nexperia,C282344,Or TI SN74LVC16373ADGGR
+U6 U7,2,SN74CB3T3384 bus switch,"SSOP-24 (QSOP), 0.635 mm",SN74CB3T3384DBQR,Texas Instruments,C2674644,Not SN74CB3Q3384A: it lets 5 V through to the CPLD
+U8,1,AMS1117-3.3 regulator,SOT-223,AMS1117-3.3,,C6186,
+U9,1,74LVC1G17 Schmitt buffer,SOT-353 (SC-70-5),74LVC1G17GW,TECH PUBLIC,C19829654,"Or Nexperia 74LVC1G17GW,125"
